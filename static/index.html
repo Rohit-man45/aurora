@@ -267,6 +267,14 @@
   .note-sub { font-size: 11px; color: #7c7c86; margin-top: 2px; }
   .note-acts { display: flex; gap: 7px; align-items: center; }
 
+  /* ── Device action confirmation ───────────────────────────────────────── */
+  .act-confirm { display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+                 padding: 11px 13px; border-radius: 15px; margin: 2px 0;
+                 background: rgba(95,230,192,.09);
+                 border: 1px solid rgba(95,230,192,.30); }
+  .act-text { flex: 1; min-width: 180px; font-size: 12.5px; line-height: 1.45;
+              color: var(--ink, #dcdce4); }
+
   /* ── Standing advice ──────────────────────────────────────────────────── */
   .std-row { padding: 7px 9px; border-radius: 10px; background: rgba(255,255,255,.035);
              border: 1px solid rgba(255,255,255,.06); }
@@ -2081,6 +2089,7 @@ async function streamTurn(text, image, thinking) {
                          sources: payload.sources } : null);
   if (payload) applyTelemetry(payload);
   if (payload && payload.reminder) loadReminders(false);
+  if (payload && payload.action) handleActionResult(payload.action);
   // Extraction is asynchronous, so the ledger is re-read a moment later.
   if (payload && payload.withdrawn && payload.withdrawn.length) loadStanding();
   setTimeout(loadStanding, 9000);
@@ -2357,7 +2366,11 @@ async function loadExperts() {
 const PREFS_KEY = "aurora.prefs";
 const prefs = (() => {
   const d = { theme: "obsidian", lang: "en-US", autoRoute: true, tts: true,
-              reduceMotion: false, autoListen: true, voice: "" };
+              reduceMotion: false, autoListen: true, voice: "",
+              // Off by default: with it on, nothing you say reaches Aurora
+              // until you address her, which is a big change to opt into
+              // rather than to discover.
+              wakeWord: false };
   try { return Object.assign(d, JSON.parse(localStorage.getItem(PREFS_KEY) || "{}")); }
   catch (_) { return d; }
 })();
@@ -2488,6 +2501,10 @@ function buildSettings() {
     prefs.autoListen = v; savePrefs();
     if (v) { if (state.audioUnlocked) startVoice(); }
     else { Speech.stop(); Audio.stopMic(); }
+  }));
+  gg.appendChild(toggleRow('Wake word — "Hello Aurora"', ICONS.voice, prefs.wakeWord, (v) => {
+    prefs.wakeWord = v; savePrefs();
+    toast(v ? 'Say "Hello Aurora" before a request' : "Everything you say is heard", 2800);
   }));
 
   // ── Memory ────────────────────────────────────────────────────────────
@@ -2996,6 +3013,100 @@ function wireNote() {
     w.focus();
     w.print();
   });
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Wake word — "Hello Aurora"
+
+   Recognition already runs continuously; this adds a gate in front of it. In
+   wake mode nothing is sent until the phrase is heard, and then whatever
+   follows in the same breath is the request — "hello Aurora, play something"
+   works in one go, and a bare "hello Aurora" just opens the floor.
+   ═══════════════════════════════════════════════════════════════════════ */
+const WAKE = /\b(?:hey|hi|hello|ok|okay|yo)\s*,?\s*(?:aurora|arora|aroura|ohrora|orora)\b/i;
+
+/** Everything after the wake phrase, which is the actual request. */
+function afterWake(text) {
+  const m = WAKE.exec(text || "");
+  if (!m) return null;
+  return (text.slice(m.index + m[0].length) || "").replace(/^[\s,.:;!?-]+/, "").trim();
+}
+
+/* ── Device actions: confirmation and reporting ────────────────────────── */
+let pendingAction = null;
+
+const YES = /^\s*(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|please do|confirm|correct)\b/i;
+const NO = /^\s*(no|nope|don'?t|cancel|stop|never mind|nevermind|forget it)\b/i;
+
+/** A pending confirmation swallows the next yes/no, so "yes" means this. */
+function answersPendingAction(text) {
+  if (!pendingAction) return false;
+  if (YES.test(text)) { runPendingAction(true); return true; }
+  if (NO.test(text)) {
+    const label = pendingAction.label || "that";
+    pendingAction = null;
+    renderAI("Left it alone.", "", null);
+    if (state.ttsEnabled) speak("Left it alone.");
+    clearActionChip();
+    return true;
+  }
+  return false;
+}
+
+async function runPendingAction(approved) {
+  const req = pendingAction;
+  pendingAction = null;
+  clearActionChip();
+  if (!req || !approved) return;
+  try {
+    const res = await fetch(API + "/api/actions/run", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: req.action, params: req.params, approved: true }),
+    });
+    const out = await res.json();
+    const line = out.say || (out.ok ? "Done." : "That did not work.");
+    renderAI(line, "", null);
+    if (state.ttsEnabled) speak(line);
+  } catch (_) {
+    renderAI("I could not reach the device layer.", "", null);
+  }
+}
+
+function clearActionChip() {
+  const chip = $("actConfirm");
+  if (chip) chip.remove();
+}
+
+/** A confirmation the person can tap as well as answer aloud. */
+function showActionConfirm(payload) {
+  clearActionChip();
+  pendingAction = payload;
+  const bar = document.createElement("div");
+  bar.id = "actConfirm";
+  bar.className = "act-confirm";
+  const text = document.createElement("div");
+  text.className = "act-text";
+  text.textContent = payload.say || "Go ahead?";
+  const no = document.createElement("button");
+  no.className = "st-chip press"; no.textContent = "No";
+  no.addEventListener("click", () => {
+    pendingAction = null; clearActionChip();
+  });
+  const yes = document.createElement("button");
+  yes.className = "st-go press"; yes.textContent = "Do it";
+  yes.addEventListener("click", () => runPendingAction(true));
+  bar.append(text, no, yes);
+  thread.appendChild(bar);
+  scrollDown();
+}
+
+/** Called from the stream's done payload when an action ran or wants approval. */
+function handleActionResult(act) {
+  if (!act) return;
+  if (act.needs_confirm) {
+    showActionConfirm({ action: act.action, params: act.params,
+                        label: act.label, say: act.say });
+  }
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -3920,6 +4031,34 @@ const Speech = (() => {
     const utterance = (finalText + " " + lastInterim).replace(/\s+/g, " ").trim();
     finalText = ""; lastInterim = "";
     if (utterance.length < 2) return;
+
+    // A pending device confirmation owns the next yes or no.
+    if (answersPendingAction(utterance)) {
+      if (rec) { try { rec.abort(); } catch (_) {} }
+      if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
+      return;
+    }
+
+    // Wake mode: nothing leaves this function until the phrase is heard.
+    let spoken = utterance;
+    if (prefs.wakeWord) {
+      const rest = afterWake(utterance);
+      if (rest === null) {
+        if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
+        finalText = ""; lastInterim = "";
+        return;                       // not addressed to Aurora
+      }
+      if (!rest) {
+        // "Hello Aurora" on its own: acknowledge and wait for the request.
+        if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
+        setStatus("LISTENING...");
+        if (state.ttsEnabled) speak("I am listening.");
+        else toast("Listening…", 1600);
+        return;
+      }
+      spoken = rest;
+      utterance = rest;
+    }
 
     const findHit = STUDIO_FIND.exec(utterance);
     if (findHit || STUDIO_OPEN.test(utterance)) {
