@@ -813,6 +813,39 @@ def init_db() -> None:
             );
 
             /* What is true about this person, as opposed to how to behave. */
+            CREATE TABLE IF NOT EXISTS reminders (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                subject     TEXT NOT NULL,
+                due_at      TEXT NOT NULL,
+                expert      TEXT,
+                session_id  TEXT,
+                done        INTEGER DEFAULT 0,
+                created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_rem_due ON reminders(done, due_at);
+
+            CREATE TABLE IF NOT EXISTS documents (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL,
+                kind        TEXT,
+                pages       INTEGER DEFAULT 0,
+                chars       INTEGER DEFAULT 0,
+                chunks      INTEGER DEFAULT 0,
+                created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS doc_chunks (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                doc_id      INTEGER NOT NULL,
+                ord         INTEGER NOT NULL,
+                text        TEXT NOT NULL,
+                chars       INTEGER DEFAULT 0,
+                embedding   BLOB
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_chunks_doc ON doc_chunks(doc_id);
+
             CREATE TABLE IF NOT EXISTS memories (
                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
                 expert        TEXT,
@@ -1598,6 +1631,408 @@ def list_models(force: bool = False) -> List[Dict[str, str]]:
 
 
 # --------------------------------------------------------------------------- #
+# Reminders
+#
+# Vita says "recheck your temperature in 48 hours and see someone if it has
+# not come down". Nothing then happens, which makes the advice decorative.
+# A companion that cannot follow up is a search box with a voice.
+#
+# Parsing is local and deterministic — a model call to understand "in two
+# days" would be slower, cost quota, and occasionally hallucinate a date.
+# --------------------------------------------------------------------------- #
+
+REMIND_INTENT = re.compile(
+    r"\b(?:remind me|set a reminder|reminder|remember to remind me|"
+    r"nudge me|ping me|don'?t let me forget)\b", re.I)
+
+_UNITS = {
+    "minute": 60, "minutes": 60, "min": 60, "mins": 60,
+    "hour": 3600, "hours": 3600, "hr": 3600, "hrs": 3600,
+    "day": 86400, "days": 86400,
+    "week": 604800, "weeks": 604800,
+    "month": 2592000, "months": 2592000,
+}
+_WORD_NUM = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4,
+             "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+             "twelve": 12, "fourteen": 14, "half": 0}
+
+_IN_DELAY = re.compile(
+    r"\bin\s+(a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|"
+    r"fourteen|\d{1,4})\s*(minutes?|mins?|hours?|hrs?|days?|weeks?|months?)\b", re.I)
+_AT_CLOCK = re.compile(
+    r"\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.I)
+_TOMORROW = re.compile(r"\b(tomorrow|tonight|this evening|next week)\b", re.I)
+
+_PERSON = {"my": "your", "mine": "yours", "myself": "yourself",
+           "i": "you", "me": "you", "i'm": "you're", "im": "you're",
+           "i've": "you've", "i'll": "you'll"}
+_FLIP_PERSON = re.compile(
+    r"\b(my|mine|myself|i|me|i'm|im|i've|i'll)\b", re.I)
+_LEAD_IN = re.compile(
+    r"^(?:you|we)\s+(?:need to|have to|should|must|ought to|want to|"
+    r"" r")\s*", re.I)
+
+# What the reminder is actually about.
+_ABOUT = re.compile(
+    r"\b(?:to|about|that|for)\s+(.{2,160}?)\s*$", re.I | re.S)
+
+
+def parse_reminder(text: str, now: Optional[dt.datetime] = None
+                   ) -> Optional[Dict[str, Any]]:
+    """Turn 'remind me in two days to recheck my temperature' into a due time
+    and a subject, or None if this is not a reminder at all."""
+    raw = (text or "").strip()
+    if not REMIND_INTENT.search(raw):
+        return None
+    now = now or dt.datetime.now()
+    due: Optional[dt.datetime] = None
+
+    m = _IN_DELAY.search(raw)
+    if m:
+        word = m.group(1).lower()
+        count = _WORD_NUM.get(word, None)
+        if count is None:
+            try:
+                count = int(word)
+            except ValueError:
+                count = 1
+        unit = m.group(2).lower().rstrip(".")
+        seconds = _UNITS.get(unit) or _UNITS.get(unit.rstrip("s")) or 3600
+        due = now + dt.timedelta(seconds=count * seconds)
+    else:
+        day = _TOMORROW.search(raw)
+        base = now
+        evening = False
+        if day:
+            which = day.group(1).lower()
+            evening = which in ("tonight", "this evening")
+            if which == "tomorrow":
+                base = (now + dt.timedelta(days=1)).replace(hour=9, minute=0)
+            elif which == "next week":
+                base = (now + dt.timedelta(days=7)).replace(hour=9, minute=0)
+            else:                                   # tonight / this evening
+                base = now.replace(hour=20, minute=0)
+                if base <= now:
+                    base = now + dt.timedelta(hours=2)
+            due = base
+        clock = _AT_CLOCK.search(raw)
+        if clock:
+            hour = int(clock.group(1))
+            minute = int(clock.group(2) or 0)
+            meridiem = (clock.group(3) or "").lower()
+            if meridiem == "pm" and hour < 12:
+                hour += 12
+            if meridiem == "am" and hour == 12:
+                hour = 0
+            if not meridiem and hour < 12 and evening:
+                # "tonight at 9" is 21:00. Without this the hour stayed 9,
+                # fell before now, and rolled to 9am tomorrow.
+                hour += 12
+            elif not meridiem and hour < 8:
+                hour += 12          # "at 7" almost always means the evening
+            target = (due or now).replace(hour=min(hour, 23), minute=minute,
+                                          second=0, microsecond=0)
+            if target <= now:
+                target += dt.timedelta(days=1)
+            due = target
+
+    if due is None:
+        return None
+
+    subject = ""
+    body = REMIND_INTENT.sub("", raw)
+    body = _IN_DELAY.sub("", body)
+    body = _AT_CLOCK.sub("", body)
+    body = _TOMORROW.sub("", body)
+    about = _ABOUT.search(body.strip(" ,.!?"))
+    if about:
+        subject = about.group(1).strip(" ,.!?")
+    if not subject:
+        subject = body.strip(" ,.!?") or "your reminder"
+    # The subject is echoed back and shown in the list, so first person has to
+    # flip: "recheck my temperature" said back is "recheck your temperature".
+    subject = _FLIP_PERSON.sub(lambda m: _PERSON[m.group(0).lower()], subject)
+    # "remind me that I need to refill my prescription" captures "I need to
+    # refill…", which after the flip reads "to you need to refill…". The
+    # subject should be the action, so the lead-in comes off.
+    subject = _LEAD_IN.sub("", subject).strip(" ,.!?")
+    return {"subject": subject[:200],
+            "due_at": due.replace(second=0, microsecond=0).isoformat(sep=" ")}
+
+
+def reminder_add(subject: str, due_at: str, expert: str = DEFAULT_EXPERT,
+                 session_id: str = "") -> Dict[str, Any]:
+    with _db_lock:
+        cur = _conn.execute(
+            "INSERT INTO reminders (subject, due_at, expert, session_id) "
+            "VALUES (?, ?, ?, ?)",
+            (subject[:200], due_at, expert_or_default(expert), session_id or ""))
+        _conn.commit()
+        rid = int(cur.lastrowid)
+    return {"id": rid, "subject": subject[:200], "due_at": due_at,
+            "expert": expert_or_default(expert)}
+
+
+def reminder_list(include_done: bool = False) -> List[Dict[str, Any]]:
+    sql = ("SELECT id, subject, due_at, expert, session_id, done, created_at "
+           "FROM reminders")
+    if not include_done:
+        sql += " WHERE done = 0"
+    sql += " ORDER BY due_at ASC"
+    with _db_lock:
+        rows = _conn.execute(sql).fetchall()
+    return [dict(r) for r in rows]
+
+
+def reminders_due(now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
+    stamp = (now or dt.datetime.now()).replace(microsecond=0).isoformat(sep=" ")
+    with _db_lock:
+        rows = _conn.execute(
+            "SELECT id, subject, due_at, expert, session_id FROM reminders "
+            "WHERE done = 0 AND due_at <= ? ORDER BY due_at ASC", (stamp,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def reminder_done(rid: Optional[int] = None) -> int:
+    with _db_lock:
+        if rid is None:
+            n = _conn.execute("UPDATE reminders SET done = 1 WHERE done = 0").rowcount
+        else:
+            n = _conn.execute("UPDATE reminders SET done = 1 WHERE id = ?",
+                              (rid,)).rowcount
+        _conn.commit()
+    return int(n)
+
+
+def say_when(due_at: str, now: Optional[dt.datetime] = None) -> str:
+    """'in about two hours', 'tomorrow at 9am' — how a person says a time."""
+    try:
+        due = dt.datetime.fromisoformat(due_at)
+    except Exception:
+        return due_at
+    now = now or dt.datetime.now()
+    delta = (due - now).total_seconds()
+    if delta < 0:
+        return "now"
+    if delta < 5400:
+        mins = max(1, round(delta / 60))
+        return f"in {mins} minute{'s' if mins != 1 else ''}"
+    if delta < 86400 and due.date() == now.date():
+        return f"at {due.strftime('%-I:%M %p').lower()}"
+    if due.date() == (now + dt.timedelta(days=1)).date():
+        return f"tomorrow at {due.strftime('%-I:%M %p').lower()}"
+    if delta < 604800:
+        return f"{due.strftime('%A')} at {due.strftime('%-I:%M %p').lower()}"
+    return due.strftime("%-d %B at %-I:%M %p").lower()
+
+# --------------------------------------------------------------------------- #
+# Document library
+#
+# A document attached to one turn is read once and then gone, which is not how
+# people use documents. You upload a lab report, a lease, a syllabus, a manual
+# — and then ask about it for weeks. The library keeps an uploaded file,
+# chunks it, embeds the chunks, and retrieves only the passages that bear on
+# the current question, cited back to the file and page they came from.
+# --------------------------------------------------------------------------- #
+
+CHUNK_CHARS = 900           # roughly a long paragraph: one idea per chunk
+CHUNK_OVERLAP = 140         # so a sentence spanning a boundary is not lost
+LIB_TOP_K = 4               # passages injected per question
+# Two thresholds, not one. Measured against a lab report: on-topic questions
+# scored 0.62-0.64 and "what should I cook for dinner" still scored 0.48 —
+# so a single low floor injects the report into unrelated turns. The gate
+# decides whether the question is about the documents at all; the floor then
+# decides how many passages come along.
+LIB_GATE = 0.56
+LIB_FLOOR = 0.46
+LIB_MAX_CHUNKS = 400        # per document, so one huge upload cannot swamp storage
+
+
+def chunk_text(text: str, size: int = CHUNK_CHARS,
+               overlap: int = CHUNK_OVERLAP) -> List[str]:
+    """Split on paragraph then sentence boundaries, never mid-word.
+
+    Fixed-width slicing cuts sentences in half and the retrieved passage then
+    reads as nonsense, so boundaries are preferred wherever one is close to
+    the target size."""
+    body = re.sub(r"[ \t]+", " ", (text or "").strip())
+    if not body:
+        return []
+    out: List[str] = []
+    i = 0
+    n = len(body)
+    while i < n and len(out) < LIB_MAX_CHUNKS:
+        end = min(n, i + size)
+        if end < n:
+            window = body[i:end]
+            cut = max(window.rfind("\n\n"), window.rfind(". "), window.rfind("? "),
+                      window.rfind("! "), window.rfind("\n"))
+            if cut > size * 0.45:
+                end = i + cut + 1
+            else:
+                sp = window.rfind(" ")
+                if sp > size * 0.6:
+                    end = i + sp
+        piece = body[i:end].strip()
+        if piece:
+            out.append(piece)
+        if end >= n:
+            break
+        i = max(end - overlap, i + 1)
+    return out
+
+
+def library_add(name: str, doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Store a processed document and embed its chunks."""
+    text = (doc.get("text") or "").strip()
+    if not text:
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{name}' has no readable text to keep. Images can be asked "
+                   "about directly, but only text can go in the library.")
+    chunks = chunk_text(text)
+    if not chunks:
+        raise HTTPException(status_code=400, detail=f"'{name}' produced no passages.")
+
+    with _db_lock:
+        cur = _conn.execute(
+            "INSERT INTO documents (name, kind, pages, chars, chunks) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (name[:200], doc.get("kind") or "text", int(doc.get("pages") or 0),
+             len(text), len(chunks)))
+        doc_id = int(cur.lastrowid)
+        _conn.commit()
+
+    # Embedding is the slow part; it is batched and a failure is tolerated —
+    # the passages are still stored and still searchable lexically.
+    vectors = embed_texts(chunks)
+    with _db_lock:
+        _conn.executemany(
+            "INSERT INTO doc_chunks (doc_id, ord, text, chars, embedding) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [(doc_id, i, c, len(c), pack_vec(v))
+             for i, (c, v) in enumerate(zip(chunks, vectors))])
+        _conn.commit()
+
+    embedded = sum(1 for v in vectors if v)
+    return {"id": doc_id, "name": name[:200], "kind": doc.get("kind") or "text",
+            "pages": int(doc.get("pages") or 0), "chars": len(text),
+            "chunks": len(chunks), "embedded": embedded}
+
+
+def library_list() -> List[Dict[str, Any]]:
+    with _db_lock:
+        rows = _conn.execute(
+            "SELECT d.id, d.name, d.kind, d.pages, d.chars, d.chunks, d.created_at, "
+            "(SELECT COUNT(*) FROM doc_chunks c WHERE c.doc_id = d.id "
+            " AND c.embedding IS NOT NULL) AS embedded "
+            "FROM documents d ORDER BY d.id DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def library_remove(doc_id: Optional[int] = None) -> int:
+    with _db_lock:
+        if doc_id is None:
+            n = _conn.execute("SELECT COUNT(*) c FROM documents").fetchone()["c"]
+            _conn.execute("DELETE FROM doc_chunks")
+            _conn.execute("DELETE FROM documents")
+        else:
+            n = _conn.execute("DELETE FROM documents WHERE id = ?",
+                              (doc_id,)).rowcount
+            _conn.execute("DELETE FROM doc_chunks WHERE doc_id = ?", (doc_id,))
+        _conn.commit()
+    return int(n)
+
+
+def library_search(question: str, top_k: int = LIB_TOP_K,
+                   doc_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    """The passages that actually bear on this question.
+
+    Semantic first, with a lexical fallback for the case the embedding model is
+    unavailable or the wording is too literal for cosine to separate."""
+    query = (question or "").strip()
+    if not query:
+        return []
+    with _db_lock:
+        if doc_id is None:
+            rows = _conn.execute(
+                "SELECT c.id, c.doc_id, c.ord, c.text, c.embedding, d.name, d.kind, "
+                "d.chunks FROM doc_chunks c JOIN documents d ON d.id = c.doc_id"
+            ).fetchall()
+        else:
+            rows = _conn.execute(
+                "SELECT c.id, c.doc_id, c.ord, c.text, c.embedding, d.name, d.kind, "
+                "d.chunks FROM doc_chunks c JOIN documents d ON d.id = c.doc_id "
+                "WHERE c.doc_id = ?", (doc_id,)).fetchall()
+    if not rows:
+        return []
+
+    qvec = (embed_texts([query]) or [None])[0]
+    scored: List[Tuple[float, sqlite3.Row]] = []
+    for row in rows:
+        if qvec:
+            score = cosine(qvec, unpack_vec(row["embedding"]))
+        else:
+            score = lexical_score(query, row["text"])
+        scored.append((score, row))
+    scored.sort(key=lambda pair: -pair[0])
+
+    # Is this question about the documents at all? If the best passage is only
+    # loosely related, inject nothing — a stray lab report in an unrelated turn
+    # is worse than no retrieval.
+    if not scored or (scored[0][0] < LIB_GATE and doc_id is None):
+        return []
+
+    picked: List[Dict[str, Any]] = []
+    for score, row in scored:
+        if score < LIB_FLOOR:
+            break
+        if len(picked) >= top_k:
+            break
+        total = row["chunks"] or 1
+        where = f"part {row['ord'] + 1} of {total}"
+        picked.append({
+            "title": f"{row['name']} — {where}",
+            "url": f"doc://{row['doc_id']}#{row['ord']}",
+            "snippet": row["text"],
+            "via": "library",
+            "score": round(float(score), 3),
+            "doc_id": row["doc_id"], "doc_name": row["name"], "ord": row["ord"],
+        })
+    return picked
+
+
+def ordered_sources(sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The one canonical order: documents first, then the web. Both the prompt
+    numbering and the citation chips read from this, so chip [2] is always the
+    same source the model called [2]."""
+    return ([x for x in (sources or []) if x.get("via") == "library"]
+            + [x for x in (sources or []) if x.get("via") != "library"])
+
+
+def library_block(passages: List[Dict[str, Any]], start: int = 1) -> str:
+    """Grounding text for retrieved passages, numbered so they can be cited."""
+    if not passages:
+        return ""
+    parts = [
+        "FROM THE USER'S OWN DOCUMENTS. These passages were retrieved from "
+        "files this person uploaded, because they look relevant to what was "
+        "just asked. Answer from them where they apply, and say which file "
+        "the answer came from in WORDS — 'your lab report says', 'the lease "
+        "says in section four' — never with bracket numbers like [1], because "
+        "every word here is spoken aloud and '[1]' is read as 'one'. "
+        "These are extracts, not whole files: if the answer is plainly in a "
+        "part you were not given, say which document seems to hold it rather "
+        "than guessing. Never contradict a document to agree with your own "
+        "memory — if they conflict, the document is what this person actually "
+        "has, and you say so.",
+    ]
+    for i, p in enumerate(passages, start):
+        parts.append(f"[{i}] {p['title']}\n{p['snippet'].strip()}")
+    return "\n\n".join(parts)
+
+# --------------------------------------------------------------------------- #
 # Live grounding
 #
 # Everything a model knows is frozen at its training cut-off, which is the one
@@ -1627,7 +2062,10 @@ RECENCY = re.compile(
     r"right now|currently|current|latest|newest|recent|recently|just (?:now|released)|"
     r"news|headline|breaking|update[ds]?|"
     r"price|cost|stock|share price|exchange rate|rate today|"
-    r"score|result[s]?|standings|fixture|who won|winner|"
+    # "results" alone is not a web trigger: "based on my results" is a
+    # question about the user's own lab report, and searching the web for it
+    # returned Namibia and a sleep-deprivation article.
+    r"final score|standings|fixture|who won|winner|league table|"
     r"weather|forecast|temperature outside|"
     r"release date|when is|when does|when did|"
     r"20(?:2[5-9]|3\d))\b", re.I)
@@ -1842,7 +2280,7 @@ def gather_sources(text: str, deepen: bool = True) -> List[Dict[str, Any]]:
     return hits
 
 
-def sources_block(sources: List[Dict[str, Any]]) -> str:
+def sources_block(sources: List[Dict[str, Any]], start: int = 1) -> str:
     """The grounding text handed to the model, numbered so it can cite."""
     if not sources:
         return ""
@@ -1851,15 +2289,17 @@ def sources_block(sources: List[Dict[str, Any]]) -> str:
         f"LIVE SOURCES. Today is {today}. The following was just fetched from "
         "the web for this question. Your own training is older than this, so "
         "where they disagree the sources win.",
-        "Answer from these, and cite the ones you use inline as [1], [2] and so "
-        "on — the numbers match the list below. Never cite a source you did not "
-        "use, and never invent a number. If the sources do not actually answer "
-        "the question, say so plainly and say what they do cover rather than "
-        "filling the gap from memory. Keep the spoken answer natural: cite as "
-        "you would in speech, briefly.",
+        "Answer from these. Attribute in WORDS, the way you would speaking "
+        "aloud — 'according to the Wikipedia article on…', 'the page says…' — "
+        "and never with bracket numbers like [1]. Every word here is read out "
+        "by a voice: '[1]' is pronounced 'one' and makes the sentence "
+        "nonsense. The reader can see the numbered links beside your answer, "
+        "so naming the source in speech is enough. If the sources do not "
+        "actually answer the question, say so plainly and say what they do "
+        "cover rather than filling the gap from memory.",
     ]
     used = 0
-    for i, src in enumerate(sources, 1):
+    for i, src in enumerate(sources, start):
         chunk = (f"[{i}] {src.get('title') or src.get('url')} "
                  f"({src.get('url')})\n{(src.get('snippet') or '').strip()}")
         if used + len(chunk) > WEB_TOTAL:
@@ -2795,9 +3235,18 @@ def build_system_instruction(
             "never by itself trigger an alarm, an escalation, or a claim about "
             "their present state. Act on what they tell you today.")
     if sources:
-        # Live sources go in before the persona's own rules: what the web
-        # actually says outranks anything recalled from training.
-        parts.append(sources_block(sources))
+        # Live sources go in before the persona's own rules: what the web — or
+        # the user's own file — actually says outranks anything recalled from
+        # training. The two need different framing, so they are split.
+        # Numbered off ONE ordered list, documents first. Two blocks each
+        # numbering from [1] would give the model two different sources called
+        # [1], and every citation after that is a coin toss.
+        docs = [x for x in sources if x.get("via") == "library"]
+        web = [x for x in sources if x.get("via") != "library"]
+        if docs:
+            parts.append(library_block(docs, start=1))
+        if web:
+            parts.append(sources_block(web, start=len(docs) + 1))
     if has_image:
         parts.append(VISION_GROUNDING)
     if has_doc:
@@ -3562,6 +4011,84 @@ async def vision(request: Request) -> Dict[str, Any]:
             "model": used, "latency_ms": int((time.perf_counter() - started) * 1000)}
 
 
+@app.get("/api/reminders")
+def reminders_index(include_done: bool = False) -> Dict[str, Any]:
+    items = reminder_list(include_done=include_done)
+    due = reminders_due()
+    for item in items:
+        item["when"] = say_when(item["due_at"])
+    return {"reminders": items, "due": [d["id"] for d in due],
+            "due_count": len(due)}
+
+
+@app.post("/api/reminders")
+async def reminders_create(request: Request) -> Dict[str, Any]:
+    body = await request.json()
+    subject = str(body.get("subject") or "").strip()
+    due_at = str(body.get("due_at") or "").strip()
+    if not subject or not due_at:
+        raise HTTPException(status_code=400, detail="subject and due_at are required.")
+    out = reminder_add(subject, due_at, str(body.get("expert") or DEFAULT_EXPERT),
+                       str(body.get("session_id") or ""))
+    out["when"] = say_when(out["due_at"])
+    return out
+
+
+@app.post("/api/reminders/{rid}/done")
+def reminders_complete(rid: int) -> Dict[str, Any]:
+    if not reminder_done(rid):
+        raise HTTPException(status_code=404, detail="No open reminder with that id.")
+    return {"status": "done", "id": rid}
+
+
+@app.delete("/api/reminders")
+def reminders_clear() -> Dict[str, Any]:
+    return {"status": "cleared", "closed": reminder_done()}
+
+
+@app.post("/api/library")
+async def library_upload(request: Request) -> Dict[str, Any]:
+    """Keep a document so it can be asked about in any later session."""
+    form = await request.form()
+    upload = form.get("file")
+    if upload is None or not hasattr(upload, "read"):
+        raise HTTPException(status_code=400, detail="Attach a file to keep.")
+    name = getattr(upload, "filename", None) or "document"
+    doc = process_document(name, await upload.read())
+    if doc.get("kind") == "image":
+        raise HTTPException(
+            status_code=400,
+            detail="Images cannot be kept as text. Open the image studio to "
+                   "look at one, or upload a PDF, DOCX or text file here.")
+    return library_add(name, doc)
+
+
+@app.get("/api/library")
+def library_index() -> Dict[str, Any]:
+    docs = library_list()
+    return {"documents": docs, "count": len(docs),
+            "chunks": sum(d.get("chunks") or 0 for d in docs)}
+
+
+@app.get("/api/library/{doc_id}/search")
+def library_query(doc_id: int, q: str = "") -> Dict[str, Any]:
+    """Retrieval against one document, for checking what it would surface."""
+    return {"passages": library_search(q, doc_id=doc_id)}
+
+
+@app.delete("/api/library")
+def library_clear() -> Dict[str, Any]:
+    return {"status": "cleared", "removed": library_remove()}
+
+
+@app.delete("/api/library/{doc_id}")
+def library_delete(doc_id: int) -> Dict[str, Any]:
+    removed = library_remove(doc_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="No document with that id.")
+    return {"status": "deleted", "id": doc_id}
+
+
 @app.get("/api/experts")
 def experts() -> Dict[str, Any]:
     with _db_lock:
@@ -3615,6 +4142,27 @@ async def chat(request: Request) -> Dict[str, Any]:
 
     text = text.strip()
     session_id = session_id.strip() or uuid.uuid4().hex
+
+    # A reminder is a deterministic action, so it is handled here rather than
+    # asked of a model that might mis-hear "in two days" as a date in 2023.
+    if text:
+        wanted = parse_reminder(text)
+        if wanted:
+            saved = reminder_add(wanted["subject"], wanted["due_at"],
+                                 expert_or_default(expert_req if isinstance(expert_req, str) else None),
+                                 session_id)
+            when = say_when(saved["due_at"])
+            line = f"I will remind you {when} to {saved['subject']}."
+            ensure_session(session_id, text)
+            log_turn(session_id, "user", text, False)
+            log_turn(session_id, "model", line, False)
+            return {"reply": line, "session_id": session_id, "model": "local",
+                    "model_label": "Reminder", "reminder": saved | {"when": when},
+                    "latency_ms": 0, "rules_applied_count": 0,
+                    "expert": saved["expert"],
+                    "expert_name": EXPERTS[saved["expert"]]["name"],
+                    "sources": [], "memories_used": [],
+                    "quota": quota_snapshot(resolve_model(None))}
     has_image = bool(image_b64)
 
     document: Optional[Dict[str, Any]] = None
@@ -3637,7 +4185,11 @@ async def chat(request: Request) -> Dict[str, Any]:
     mems = recall(expert, text) if text else []
     # Anything the model cannot know from training — today's news, a price, a
     # pasted link — is fetched first and cited.
-    sources = gather_sources(text) if (text and wants_web(text)) else []
+    # The library is searched first: it is local, instant, and a question
+    # about "my results" means the file this person uploaded, not the web.
+    sources = library_search(text) if text else []
+    if text and not sources and wants_web(text):
+        sources = gather_sources(text)
     system_instruction = build_system_instruction(
         rules, has_image=has_image, has_doc=document is not None, expert=expert,
         memories=mems, sources=sources,
@@ -3724,7 +4276,7 @@ async def chat(request: Request) -> Dict[str, Any]:
         "rules_active": [r["rule_text"] for r in rules],
         "memories_used": [m["text"] for m in mems],
         "sources": [{"n": i, "title": src.get("title"), "url": src.get("url"),
-                     "via": src.get("via")} for i, src in enumerate(sources, 1)],
+                     "via": src.get("via")} for i, src in enumerate(ordered_sources(sources), 1)],
         "document": (
             {
                 "name": doc_name, "kind": document["kind"],
@@ -3798,6 +4350,43 @@ async def chat_stream(request: Request) -> Response:
     session_id = str(body.get("session_id") or "").strip() or uuid.uuid4().hex
     has_image = bool(image_b64)
 
+    # Streaming is the default path for typed and spoken turns, so the
+    # reminder shortcut has to live here too — it answers instantly, with no
+    # model call and no quota spent.
+    if text and not has_image:
+        wanted = parse_reminder(text)
+        if wanted:
+            eid = expert_or_default(body.get("expert") if isinstance(body.get("expert"), str) else None)
+            saved = reminder_add(wanted["subject"], wanted["due_at"], eid, session_id)
+            when = say_when(saved["due_at"])
+            line = f"I will remind you {when} to {saved['subject']}."
+            ensure_session(session_id, text)
+            log_turn(session_id, "user", text, False, expert=eid)
+            log_turn(session_id, "model", line, False, expert=eid)
+
+            def reminded():
+                yield sse("start", {
+                    "session_id": session_id, "model": "local",
+                    "model_label": "Reminder", "expert": eid,
+                    "expert_name": EXPERTS[eid]["name"],
+                    "expert_title": EXPERTS[eid]["title"],
+                    "palette": EXPERTS[eid]["palette"],
+                    "accent": EXPERTS[eid]["accent"], "handoff": None})
+                yield sse("delta", {"t": line})
+                yield sse("done", {
+                    "reply": line, "session_id": session_id, "model": "local",
+                    "model_label": "Reminder", "latency_ms": 0,
+                    "prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0,
+                    "rules_applied_count": 0, "grounded": False,
+                    "expert": eid, "expert_name": EXPERTS[eid]["name"],
+                    "handoff": None, "signal": None, "sources": [],
+                    "memories_used": [], "reminder": dict(saved, when=when),
+                    "quota": quota_snapshot(resolve_model(None, expert=eid))})
+
+            return StreamingResponse(reminded(), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-store",
+                                              "X-Accel-Buffering": "no"})
+
     if not text and not has_image:
         raise HTTPException(status_code=400, detail="Provide text, an image, or both.")
 
@@ -3809,7 +4398,9 @@ async def chat_stream(request: Request) -> Response:
                           expert=expert)
     rules = fetch_rules(expert, active_only=True)
     mems = recall(expert, text) if text else []
-    sources = gather_sources(text) if (text and wants_web(text)) else []
+    sources = library_search(text) if text else []
+    if text and not sources and wants_web(text):
+        sources = gather_sources(text)
     system_instruction = build_system_instruction(
         rules, has_image=has_image, expert=expert, memories=mems,
         sources=sources)
@@ -3914,7 +4505,7 @@ async def chat_stream(request: Request) -> Response:
             "signal": signal,
             "memories_used": [m["text"] for m in mems],
             "sources": [{"n": i, "title": src.get("title"), "url": src.get("url"),
-                         "via": src.get("via")} for i, src in enumerate(sources, 1)],
+                         "via": src.get("via")} for i, src in enumerate(ordered_sources(sources), 1)],
             "quota": quota,
         })
 

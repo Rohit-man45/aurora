@@ -227,6 +227,38 @@
             background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.07);
             border-radius: 13px; padding: 9px 11px; max-height: 92px; overflow-y: auto; }
 
+  /* ── Reminders ────────────────────────────────────────────────────────── */
+  .rem-row { display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px;
+             border-radius: 10px; background: rgba(255,255,255,.035);
+             border: 1px solid rgba(255,255,255,.06); }
+  .rem-row.due { background: rgba(95,230,192,.10); border-color: rgba(95,230,192,.30); }
+  .rem-main { flex: 1; min-width: 0; }
+  .rem-sub { font-size: 12px; color: var(--ink, #d9d9e2); line-height: 1.35; }
+  .rem-when { font-size: 10px; color: #6f6f7a; margin-top: 2px; }
+  .rem-row.due .rem-when { color: #8ff0d6; }
+  .rem-tick { flex: none; width: 20px; height: 20px; border-radius: 6px; color: #7b7b85;
+              display: flex; align-items: center; justify-content: center; font-size: 12px; }
+  .rem-tick:hover { color: #8ff0d6; background: rgba(95,230,192,.14); }
+  .rem-badge { font-size: 9.5px; font-weight: 700; letter-spacing: .06em;
+               padding: 2px 6px; border-radius: 99px; color: #06251e;
+               background: linear-gradient(180deg,#7defcb,#42c9a6); }
+
+  /* ── Document library ─────────────────────────────────────────────────── */
+  .lib-row { display: flex; align-items: center; gap: 8px; padding: 7px 9px;
+             border-radius: 10px; background: rgba(255,255,255,.035);
+             border: 1px solid rgba(255,255,255,.06); }
+  .lib-row:hover { background: rgba(255,255,255,.07); }
+  .lib-main { flex: 1; min-width: 0; }
+  .lib-name { font-size: 12px; color: var(--ink, #d9d9e2); white-space: nowrap;
+              overflow: hidden; text-overflow: ellipsis; }
+  .lib-meta { font-size: 10px; color: #6f6f7a; margin-top: 1px; }
+  .lib-kill { flex: none; width: 20px; height: 20px; border-radius: 6px; color: #7b7b85;
+              display: flex; align-items: center; justify-content: center; font-size: 14px;
+              line-height: 1; }
+  .lib-kill:hover { color: #ff8b9a; background: rgba(255,90,110,.12); }
+  .lib-empty { font-size: 11px; color: #61616b; padding: 4px 9px 8px; line-height: 1.45; }
+  .lib-busy { font-size: 11px; color: #8ff0d6; padding: 4px 9px 8px; }
+
   .cite-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: -2px; }
   .cite-lead { font-size: 10px; letter-spacing: .10em; text-transform: uppercase;
                color: #6f6f7a; margin-right: 2px; }
@@ -691,6 +723,21 @@
         New Session
       </button>
     </div>
+    <div id="remWrap" hidden>
+      <div class="px-4 pt-3 pb-1 text-[10px] font-bold tracking-[.16em] text-zinc-600 flex items-center justify-between">
+        <span>REMINDERS</span>
+        <span id="remDue" class="rem-badge" hidden></span>
+      </div>
+      <div id="remList" class="px-2 pb-2 flex flex-col gap-1 max-h-[24vh] overflow-y-auto"></div>
+    </div>
+
+    <div class="px-4 pt-3 pb-1 text-[10px] font-bold tracking-[.16em] text-zinc-600 flex items-center justify-between">
+      <span>LIBRARY</span>
+      <button id="libAdd" class="press text-zinc-500 hover:text-zinc-200" title="Keep a document so you can ask about it any time">+ Add</button>
+    </div>
+    <input type="file" id="libFile" accept=".pdf,.docx,.txt,.md,.csv,.json,.log,.xml,.html,.yaml,.yml" hidden />
+    <div id="libList" class="px-2 pb-2 flex flex-col gap-1 max-h-[30vh] overflow-y-auto"></div>
+
     <div class="px-4 pt-3 pb-1 text-[10px] font-bold tracking-[.16em] text-zinc-600">HISTORY</div>
     <div id="sessionList" class="flex-1 overflow-y-auto px-2 pb-4 flex flex-col gap-1"></div>
     <div class="p-3 border-t border-white/10 text-[10.5px] text-zinc-600 flex items-center justify-between">
@@ -1932,6 +1979,7 @@ async function streamTurn(text, image, thinking) {
              payload ? { grounded: payload.grounded, document: payload.document,
                          sources: payload.sources } : null);
   if (payload) applyTelemetry(payload);
+  if (payload && payload.reminder) loadReminders(false);
   state.busy = false;
   loadSessions();
 
@@ -2716,6 +2764,148 @@ $("newSession").addEventListener("click", () => {
 /* ═══════════════════════════════════════════════════════════════════════════
    8.  Speech recognition
    ═══════════════════════════════════════════════════════════════════════ */
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Reminders. Parsed and stored server-side; this surfaces them, and raises
+   the ones that have come due — which is the whole point of the feature:
+   advice nobody follows up on is decoration.
+   ═══════════════════════════════════════════════════════════════════════ */
+let remRaised = new Set();
+
+async function loadReminders(announce) {
+  const wrap = $("remWrap"), host = $("remList"), badge = $("remDue");
+  if (!wrap) return;
+  let data;
+  try {
+    data = await (await fetch(API + "/api/reminders")).json();
+  } catch (_) { return; }
+
+  const items = data.reminders || [];
+  wrap.hidden = !items.length;
+  badge.hidden = !data.due_count;
+  badge.textContent = data.due_count + " DUE";
+  host.innerHTML = "";
+  const due = new Set(data.due || []);
+
+  items.forEach((r) => {
+    const row = document.createElement("div");
+    row.className = "rem-row" + (due.has(r.id) ? " due" : "");
+    const main = document.createElement("div");
+    main.className = "rem-main";
+    const sub = document.createElement("div");
+    sub.className = "rem-sub"; sub.textContent = r.subject;
+    const when = document.createElement("div");
+    when.className = "rem-when";
+    when.textContent = (due.has(r.id) ? "Due now · " : "") + (r.when || r.due_at);
+    main.append(sub, when);
+    const tick = document.createElement("button");
+    tick.className = "rem-tick press"; tick.innerHTML = "&#10003;";
+    tick.title = "Mark done";
+    tick.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      try { await fetch(API + "/api/reminders/" + r.id + "/done", { method: "POST" }); }
+      catch (_) {}
+      loadReminders(false);
+    });
+    row.append(main, tick);
+    host.appendChild(row);
+  });
+
+  // Raise anything that has come due, once per session, in the conversation
+  // itself — a reminder buried in a collapsed sidebar has not reminded anyone.
+  if (announce !== false) {
+    const fresh = items.filter((r) => due.has(r.id) && !remRaised.has(r.id));
+    if (fresh.length) {
+      fresh.forEach((r) => remRaised.add(r.id));
+      const line = fresh.length === 1
+        ? `Reminder: ${fresh[0].subject}.`
+        : `You have ${fresh.length} reminders due: `
+          + fresh.map((r) => r.subject).join("; ") + ".";
+      ignite();
+      renderAI(line, "", null);
+      if (state.ttsEnabled) speak(line);
+    }
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Document library — keep a file once, ask about it in any later session.
+   Retrieval happens server-side; this is the shelf you put things on.
+   ═══════════════════════════════════════════════════════════════════════ */
+async function loadLibrary() {
+  const host = $("libList");
+  if (!host) return;
+  try {
+    const res = await fetch(API + "/api/library");
+    const data = await res.json();
+    host.innerHTML = "";
+    if (!data.documents || !data.documents.length) {
+      const empty = document.createElement("div");
+      empty.className = "lib-empty";
+      empty.textContent = "Nothing kept yet. Add a report, lease or manual and "
+        + "Aurora can answer from it in any session.";
+      host.appendChild(empty);
+      return;
+    }
+    data.documents.forEach((doc) => {
+      const row = document.createElement("div");
+      row.className = "lib-row";
+      const main = document.createElement("div");
+      main.className = "lib-main";
+      const name = document.createElement("div");
+      name.className = "lib-name"; name.textContent = doc.name; name.title = doc.name;
+      const meta = document.createElement("div");
+      meta.className = "lib-meta";
+      const bits = [doc.kind ? doc.kind.toUpperCase() : "TEXT"];
+      if (doc.pages) bits.push(doc.pages + (doc.pages === 1 ? " page" : " pages"));
+      bits.push(doc.chunks + (doc.chunks === 1 ? " passage" : " passages"));
+      // An un-embedded passage is still searchable, just less precisely —
+      // worth showing rather than pretending it indexed cleanly.
+      if (doc.embedded < doc.chunks) bits.push((doc.chunks - doc.embedded) + " not indexed");
+      meta.textContent = bits.join(" · ");
+      main.append(name, meta);
+      const kill = document.createElement("button");
+      kill.className = "lib-kill press"; kill.textContent = "×";
+      kill.title = "Forget this document";
+      kill.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          await fetch(API + "/api/library/" + doc.id, { method: "DELETE" });
+          toast("Forgot " + doc.name, 1800);
+        } catch (_) { toast("Could not remove that.", 2200); }
+        loadLibrary();
+      });
+      row.append(main, kill);
+      host.appendChild(row);
+    });
+  } catch (_) { /* sidebar is not worth an error toast */ }
+}
+
+function wireLibrary() {
+  const add = $("libAdd"), input = $("libFile"), host = $("libList");
+  if (!add || !input) return;
+  add.addEventListener("click", () => input.click());
+  input.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    host.insertAdjacentHTML("afterbegin",
+      '<div class="lib-busy" id="libBusy">Reading and indexing ' + file.name + '…</div>');
+    try {
+      const fd = new FormData();
+      fd.append("file", file, file.name);
+      const res = await fetch(API + "/api/library", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) toast(data.detail || "That file could not be kept.", 4000);
+      else toast("Kept " + data.name + " — " + data.chunks + " passages indexed", 2600);
+    } catch (_) {
+      toast("Could not reach the server.", 2600);
+    } finally {
+      const busy = $("libBusy"); if (busy) busy.remove();
+      loadLibrary();
+    }
+  });
+}
 
 /* ═══════════════════════════════════════════════════════════════════════
    Image Studio — look at it, find things in it, edit it.
@@ -4088,6 +4278,12 @@ window.addEventListener("beforeunload", () => { Camera.close(); Audio.stopMic();
 
 applyPrefs();
 Studio.wire();
+wireLibrary();
+loadLibrary();
+// Due reminders are raised on open, then every ten minutes while the app is
+// left running.
+loadReminders(true);
+setInterval(() => loadReminders(true), 600000);
 paintSpeaker();
 setStatus("IDLE");
 Viz.start();
