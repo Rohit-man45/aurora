@@ -342,6 +342,15 @@ CONSULT_FRAME = (
     "(3) ACT: give a specific plan with real numbers — what to do, how much, "
     "how often, for how long, and what should change by when. A plan the "
     "person cannot act on today is not a plan. "
+    "AND HOLD THE FOLLOW-UP. Almost every plan you give ends in a 'check back "
+    "in N hours or days' — recheck the fever, retest in three months, review "
+    "the lifts in four weeks, see how the week goes. Whenever yours does, add "
+    "ONE short closing line offering to hold it: 'Shall I remind you in two "
+    "days to recheck it?' You can keep reminders, so this is a real offer, not "
+    "a pleasantry — if they say yes it is stored and they will be told when it "
+    "is due. This one line is allowed even when you have just delivered a full "
+    "plan. Offer it once per plan and never press it. Advice with no follow-up "
+    "is advice nobody acts on. "
     "(4) ESCALATE: when something crosses your red lines, say so immediately "
     "and directly, before anything else, and stop consulting. "
     "EVIDENCE. When you cannot settle the question from words alone, ask the "
@@ -963,6 +972,16 @@ EMBED_DIM_TARGET = 768          # smaller vectors: less to store, faster to scor
 MEM_RELATED = 0.66              # above this two memories are about the same thing
 MEM_UNRELATED = 0.60            # below this they are certainly independent
 MEM_INJECT = 6                  # how many memories may enter one prompt
+# A memory has to actually bear on the message. Without a floor, ranking
+# top-k always returns six facts however irrelevant they are: a sore-throat
+# consultation pulled in a lipid panel, a TSH result and an HbA1c, and the
+# model duly folded thyroid replacement into the plan.
+# Measured, not guessed. Gemini embeddings compress this corpus into a narrow
+# band: a cholesterol question scores 0.68-0.70 against the cholesterol facts,
+# while an unrelated fever question still scores 0.53-0.55 against them. 0.60
+# is where the two populations actually separate.
+MEM_RELEVANT = 0.60
+MEM_KEEP_ALL_BELOW = 4         # a store this small is cheaper to inject whole
 MEM_FLOOR = 0.20
 
 _embed_model: Optional[str] = None
@@ -1200,12 +1219,18 @@ def recall(expert: str, query: str, k: int = MEM_INJECT) -> List[sqlite3.Row]:
     if not rows:
         return []
 
-    if len(rows) <= k:
+    # A handful of facts is cheaper to pass whole than to rank, and filtering
+    # a tiny store risks dropping the single fact that mattered.
+    if len(rows) <= MEM_KEEP_ALL_BELOW:
         return list(rows)
 
     qkey = _norm(query)[:200]
     qvec = _query_vec_cache.get(qkey)
-    if qvec is None and len(rows) > SYNC_EMBED_ABOVE:
+    if qvec is None:
+        # Embed whenever we are actually going to filter. The old threshold of
+        # 18 meant a store of 11 ranked lexically — and lexical overlap between
+        # "fever and sore throat" and "total cholesterol 226" is zero for every
+        # row, so top-k returned six arbitrary facts and the model used them.
         qvec = embed_texts([query])[0]
         if qvec and len(_query_vec_cache) < 400:
             _query_vec_cache[qkey] = qvec
@@ -1217,7 +1242,9 @@ def recall(expert: str, query: str, k: int = MEM_INJECT) -> List[sqlite3.Row]:
         rel = max(sem, lex * 0.85)
         scored.append((rel * 0.72 + float(r["confidence"] or 0.5) * 0.28, rel, r))
     scored.sort(key=lambda t: -t[0])
-    picked = [r for _score, _rel, r in scored[:k]]
+    # Nothing clearing the floor means no context — not the six
+    # least-irrelevant things on file.
+    picked = [r for _score, rel, r in scored[:k] if rel >= MEM_RELEVANT]
 
     # Warm the cache so the next turn on this topic ranks semantically.
     if qvec is None and len(_query_vec_cache) < 400:
@@ -1629,6 +1656,129 @@ def list_models(force: bool = False) -> List[Dict[str, str]]:
     _model_cache = (time.time(), out)
     return out
 
+
+# --------------------------------------------------------------------------- #
+# Handover summaries
+#
+# A GP appointment is seven minutes long and people forget half of what they
+# meant to say. Aurora has already taken the history — the useful thing is to
+# hand it over: what was reported, when it started, what has been tried, what
+# the numbers were, and the questions worth asking. The same shape works for
+# a trainer, a tutor or a therapist, so the framing is per expert.
+# --------------------------------------------------------------------------- #
+
+HANDOVER_TARGET = {
+    "health":     ("your doctor", "clinical"),
+    "fitness":    ("a coach or physiotherapist", "training"),
+    "mindful":    ("a therapist or counsellor", "wellbeing"),
+    "teacher":    ("a tutor or teacher", "learning"),
+    "allrounder": ("whoever you are seeing next", "general"),
+}
+
+HANDOVER_PROMPT = """You are preparing a handover note the person will take to {target}.
+
+This is the conversation you had with them:
+{transcript}
+
+Write the note so it can be read in under a minute by someone who has never
+seen this person. Use these headings exactly, each on its own line, with the
+content as plain sentences underneath. Omit a heading entirely if the
+conversation genuinely contains nothing for it — never pad it with guesses.
+
+WHAT THEY REPORTED
+The presenting problem in their own terms, plus anything measured: numbers,
+dates, durations, test values with their units.
+
+TIMELINE
+When it started and how it has changed. Be specific about dates and durations
+wherever the conversation gives them.
+
+RELEVANT BACKGROUND
+Existing conditions, regular medicines, allergies, age, anything else that
+bears on it. Write "not discussed" if it never came up — that absence is
+itself useful to whoever reads this.
+
+WHAT HAS BEEN TRIED
+What they have already done or taken, and whether it helped.
+
+MY ASSESSMENT
+What you thought was most likely and how confident you were. Make clear this
+was reasoning from a conversation, without examination or tests.
+
+QUESTIONS TO ASK
+Three to five specific questions worth putting to {target}, phrased so they
+can be read aloud.
+
+Rules. Use only what is in the conversation — do not invent a symptom, a date,
+a dose or a test result. Plain text only: no markdown, no asterisks, no bullet
+characters. Write it for the reader, not for the person's reassurance."""
+
+
+def session_expert(session_id: str) -> Optional[str]:
+    """The expert who handled most of this session."""
+    with _db_lock:
+        row = _conn.execute(
+            "SELECT expert, COUNT(*) n FROM conversation_history "
+            "WHERE session_id = ? AND expert IS NOT NULL AND expert != '' "
+            "GROUP BY expert ORDER BY n DESC LIMIT 1", (session_id,)).fetchone()
+    return row["expert"] if row else None
+
+
+def handover_note(session_id: str, expert: Optional[str] = None) -> Dict[str, Any]:
+    """A summary of one conversation, written to be handed to a professional."""
+    rows = fetch_history(session_id, 80)
+    if not rows:
+        raise HTTPException(status_code=404,
+                            detail="Nothing in that conversation to summarise yet.")
+
+    turns = [r for r in rows if (r["content"] or "").strip()]
+    if len(turns) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="There is not enough of a conversation here to hand over. "
+                   "Talk it through first, then ask for the summary.")
+
+    # fetch_history does not select the expert column, so it is read directly
+    # — and the note belongs to whoever handled most of the conversation, not
+    # whoever happened to answer last.
+    eid = expert_or_default(expert or session_expert(session_id))
+    target, kind = HANDOVER_TARGET.get(eid, HANDOVER_TARGET["allrounder"])
+    transcript = "\n".join(
+        f"{'THEM' if r['role'] == 'user' else 'YOU'}: {(r['content'] or '').strip()[:900]}"
+        for r in turns)[:14000]
+
+    prompt = HANDOVER_PROMPT.format(target=target, transcript=transcript)
+    text, used = "", None
+    detail = None
+    for ref in candidate_models(expert=eid):
+        try:
+            text, _ = run_model(
+                ref, prompt,
+                system_instruction=("You write concise, factual handover notes for "
+                                    "professionals. Plain text only. Never invent "
+                                    "a detail that is not in the source."),
+                temperature=0.15)
+            used = ref
+            if text:
+                break
+        except Exception as exc:
+            detail = friendly_error(exc, ref)
+            if not is_retryable(exc):
+                break
+    if not text:
+        raise HTTPException(status_code=502,
+                            detail=detail or "Could not write the summary just now.")
+
+    note = spoken_text(text)
+    stamp = dt.datetime.now().strftime("%d %B %Y, %H:%M")
+    header = (f"AURORA HANDOVER NOTE — {kind.upper()}\n"
+              f"Prepared {stamp} for {target}\n"
+              f"Based on a conversation, not an examination.\n"
+              + "-" * 62 + "\n\n")
+    return {"session_id": session_id, "expert": eid, "target": target,
+            "kind": kind, "note": header + note, "body": note,
+            "turns": len(turns), "model": used,
+            "filename": f"aurora-{kind}-note-{dt.date.today().isoformat()}.txt"}
 
 # --------------------------------------------------------------------------- #
 # Reminders
@@ -3229,6 +3379,11 @@ def build_system_instruction(
             "current conversation — phrases like 'you mentioned' or 'you said' "
             "belong only to what this person has actually told you in THIS "
             "conversation. "
+            "They are background, never the subject. If this person has come "
+            "to you about one thing, a remembered fact about something else "
+            "does not become part of the plan — mention it only where it "
+            "genuinely changes what you would advise for the problem in front "
+            "of you. "
             "Above all, never treat a remembered difficulty as though it were "
             "happening right now. A note that someone was once in crisis, once "
             "unwell, or once struggling is history, not a live report: it must "
@@ -4009,6 +4164,57 @@ async def vision(request: Request) -> Dict[str, Any]:
     bump_quota(used or DEFAULT_MODEL, (usage or {}).get("total_tokens", 0))
     return {"mode": mode, "text": spoken_text(text), "say": spoken_text(text),
             "model": used, "latency_ms": int((time.perf_counter() - started) * 1000)}
+
+
+@app.get("/api/search")
+def search_history(q: str = "", limit: int = 20) -> Dict[str, Any]:
+    """Search every past conversation.
+
+    Lexical, not semantic: embedding every turn would cost a call per search
+    and people looking for an old conversation usually remember a word from
+    it. SQLite's LIKE over a few thousand rows is instant."""
+    query = (q or "").strip()
+    if len(query) < 2:
+        return {"query": query, "hits": [], "count": 0}
+    like = f"%{query.lower()}%"
+    limit = max(1, min(limit, 60))
+    with _db_lock:
+        rows = _conn.execute(
+            "SELECT h.session_id, h.role, h.content, h.expert, h.created_at, "
+            "(SELECT COUNT(*) FROM conversation_history x "
+            " WHERE x.session_id = h.session_id) AS turns "
+            "FROM conversation_history h "
+            "WHERE LOWER(h.content) LIKE ? "
+            "ORDER BY h.id DESC LIMIT ?", (like, limit * 3)).fetchall()
+
+    seen: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        sid = r["session_id"]
+        if sid in seen:
+            seen[sid]["matches"] += 1
+            continue
+        body = (r["content"] or "").strip()
+        low = body.lower()
+        at = low.find(query.lower())
+        start = max(0, at - 60)
+        snippet = ("…" if start else "") + body[start:at + len(query) + 90].strip()
+        seen[sid] = {"session_id": sid, "role": r["role"], "expert": r["expert"],
+                     "created_at": r["created_at"], "turns": r["turns"],
+                     "snippet": snippet, "matches": 1}
+        if len(seen) >= limit:
+            break
+    hits = list(seen.values())
+    return {"query": query, "hits": hits, "count": len(hits)}
+
+
+@app.post("/api/summary")
+async def summary(request: Request) -> Dict[str, Any]:
+    """A handover note for the session, written for a professional to read."""
+    body = await request.json()
+    sid = str(body.get("session_id") or "").strip()
+    if not sid:
+        raise HTTPException(status_code=400, detail="session_id is required.")
+    return handover_note(sid, body.get("expert"))
 
 
 @app.get("/api/reminders")

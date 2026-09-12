@@ -227,6 +227,46 @@
             background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.07);
             border-radius: 13px; padding: 9px 11px; max-height: 92px; overflow-y: auto; }
 
+  /* ── History search & handover ────────────────────────────────────────── */
+  .hist-search { width: 100%; background: rgba(255,255,255,.05);
+                 border: 1px solid rgba(255,255,255,.08); border-radius: 10px;
+                 padding: 7px 10px; font-size: 11.5px; color: var(--ink, #e2e2ea);
+                 outline: none; }
+  .hist-search::placeholder { color: #62626c; }
+  .hist-search:focus { border-color: rgba(95,230,192,.40); }
+  .hit-why { font-size: 10px; color: #7d8a92; margin-top: 2px; line-height: 1.35;
+             display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+             overflow: hidden; }
+
+  #noteScrim { position: fixed; inset: 0; z-index: 64; background: rgba(4,5,8,.6);
+               backdrop-filter: blur(3px); opacity: 0; visibility: hidden;
+               transition: opacity 280ms ease, visibility 0s linear 280ms; }
+  body.note-open #noteScrim { opacity: 1; visibility: visible; transition-delay: 0s; }
+  #noteSheet { position: fixed; z-index: 65; left: 50%; top: 50%;
+               transform: translate(-50%, -48%) scale(.98);
+               width: min(680px, calc(100vw - 40px)); max-height: 82vh;
+               display: flex; flex-direction: column; gap: 12px; padding: 18px;
+               border-radius: 22px; opacity: 0; visibility: hidden;
+               background: var(--glass-bg, rgba(20,21,26,.80));
+               backdrop-filter: blur(42px) saturate(200%);
+               border: 1px solid rgba(255,255,255,.10);
+               box-shadow: 0 30px 90px rgba(0,0,0,.66);
+               transition: opacity 300ms cubic-bezier(.22,1,.36,1),
+                           transform 300ms cubic-bezier(.22,1,.36,1),
+                           visibility 0s linear 300ms; }
+  body.note-open #noteSheet { opacity: 1; visibility: visible;
+                              transform: translate(-50%, -50%) scale(1);
+                              transition-delay: 0s; }
+  #noteBody { flex: 1; overflow-y: auto; white-space: pre-wrap;
+              font: 12.5px/1.62 ui-monospace, SFMono-Regular, Menlo, monospace;
+              color: var(--ink, #dcdce4); background: rgba(255,255,255,.035);
+              border: 1px solid rgba(255,255,255,.07); border-radius: 14px;
+              padding: 14px 15px; }
+  .note-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .note-title { font-size: 14.5px; font-weight: 650; color: var(--ink, #ececf2); }
+  .note-sub { font-size: 11px; color: #7c7c86; margin-top: 2px; }
+  .note-acts { display: flex; gap: 7px; align-items: center; }
+
   /* ── Reminders ────────────────────────────────────────────────────────── */
   .rem-row { display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px;
              border-radius: 10px; background: rgba(255,255,255,.035);
@@ -739,10 +779,18 @@
     <div id="libList" class="px-2 pb-2 flex flex-col gap-1 max-h-[30vh] overflow-y-auto"></div>
 
     <div class="px-4 pt-3 pb-1 text-[10px] font-bold tracking-[.16em] text-zinc-600">HISTORY</div>
+    <div class="px-2 pb-2">
+      <input id="histSearch" class="hist-search" type="search"
+             placeholder="Search past conversations" autocomplete="off" />
+    </div>
     <div id="sessionList" class="flex-1 overflow-y-auto px-2 pb-4 flex flex-col gap-1"></div>
     <div class="p-3 border-t border-white/10 text-[10.5px] text-zinc-600 flex items-center justify-between">
       <span id="sbEngine">—</span>
-      <button id="sbRules" class="press text-zinc-500 hover:text-zinc-300">Learned rules</button>
+      <div class="flex items-center gap-3">
+        <button id="sbNote" class="press text-zinc-500 hover:text-zinc-200"
+                title="A one-page note from this conversation, written for a professional">Handover note</button>
+        <button id="sbRules" class="press text-zinc-500 hover:text-zinc-300">Learned rules</button>
+      </div>
     </div>
   </aside>
 
@@ -790,6 +838,27 @@
 
   <div id="settingsScrim"></div>
   <aside id="settings" aria-label="Settings"></aside>
+  <div id="noteScrim"></div>
+  <section id="noteSheet" aria-label="Handover note" aria-hidden="true">
+    <div class="note-head">
+      <div>
+        <div class="note-title">Handover note</div>
+        <div class="note-sub" id="noteSub">Preparing…</div>
+      </div>
+      <button id="noteClose" class="bubble press st-x" aria-label="Close">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div id="noteBody">Preparing the note…</div>
+    <div class="note-acts">
+      <button id="noteCopy" class="st-chip press">Copy</button>
+      <button id="notePrint" class="st-chip press">Print</button>
+      <span class="st-spacer"></span>
+      <button id="noteSave" class="st-go press">Download</button>
+    </div>
+  </section>
+
   <div id="studioScrim"></div>
   <section id="studio" aria-label="Image studio" aria-hidden="true">
     <header class="st-head">
@@ -2766,6 +2835,135 @@ $("newSession").addEventListener("click", () => {
    ═══════════════════════════════════════════════════════════════════════ */
 
 /* ═══════════════════════════════════════════════════════════════════════════
+   History search + handover note
+   ═══════════════════════════════════════════════════════════════════════ */
+let searchTimer = 0, lastHits = null;
+
+function wireHistorySearch() {
+  const box = $("histSearch");
+  if (!box) return;
+  box.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    const q = box.value.trim();
+    // Typing is faster than the round trip; only the last keystroke matters.
+    searchTimer = setTimeout(async () => {
+      if (q.length < 2) { lastHits = null; loadSessions(); return; }
+      try {
+        const data = await (await fetch(API + "/api/search?q=" + encodeURIComponent(q))).json();
+        lastHits = data.hits || [];
+        renderSearchHits(lastHits, q);
+      } catch (_) { /* leave the list alone */ }
+    }, 220);
+  });
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { box.value = ""; lastHits = null; loadSessions(); box.blur(); }
+  });
+}
+
+function renderSearchHits(hits, q) {
+  const host = $("sessionList");
+  host.innerHTML = "";
+  if (!hits.length) {
+    const none = document.createElement("div");
+    none.className = "lib-empty";
+    none.textContent = 'Nothing matching "' + q + '".';
+    host.appendChild(none);
+    return;
+  }
+  hits.forEach((hit) => {
+    // Same markup the session list uses, so a search result and a session row
+    // look and behave identically.
+    const row = document.createElement("button");
+    row.className = "session-row press text-left px-3 py-2.5 hover:bg-white/[.07] flex flex-col gap-0.5";
+    if (hit.session_id === state.sessionId) row.classList.add("active");
+    const title = document.createElement("div");
+    title.className = "text-[13px] text-zinc-200 truncate";
+    title.textContent = hit.snippet.slice(0, 84) || "Session";
+    const why = document.createElement("div");
+    why.className = "hit-why";
+    const ex = (state.experts || []).find((e) => e.id === hit.expert);
+    why.textContent = (ex ? ex.name : "Aurora") + " · " + hit.turns + " messages"
+      + (hit.matches > 1 ? " · " + hit.matches + " matches" : "");
+    row.append(title, why);
+    row.addEventListener("click", () => openSession(hit.session_id));
+    host.appendChild(row);
+  });
+}
+
+function escapeHtml(t) {
+  return String(t).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+/* ── Handover note ─────────────────────────────────────────────────────── */
+let noteData = null;
+
+function closeNote() {
+  document.body.classList.remove("note-open");
+  $("noteSheet").setAttribute("aria-hidden", "true");
+}
+
+async function openNote() {
+  if (!state.sessionId) { toast("Have a conversation first.", 2400); return; }
+  document.body.classList.add("note-open");
+  $("noteSheet").setAttribute("aria-hidden", "false");
+  $("noteBody").textContent = "Reading back the conversation and writing the note…";
+  $("noteSub").textContent = "Preparing…";
+  noteData = null;
+  try {
+    const res = await fetch(API + "/api/summary", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: state.sessionId, expert: state.expert }),
+    });
+    const data = await res.json();
+    if (!res.ok) { $("noteBody").textContent = data.detail || "Could not write the note."; return; }
+    noteData = data;
+    $("noteBody").textContent = data.note;
+    $("noteSub").textContent = "For " + data.target + " · from " + data.turns + " messages";
+  } catch (_) {
+    $("noteBody").textContent = "Could not reach the server.";
+  }
+}
+
+function wireNote() {
+  const btn = $("sbNote");
+  if (btn) btn.addEventListener("click", () => { closeSidebar(); openNote(); });
+  $("noteClose").addEventListener("click", closeNote);
+  $("noteScrim").addEventListener("click", closeNote);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && document.body.classList.contains("note-open")) closeNote();
+  });
+  $("noteCopy").addEventListener("click", async () => {
+    if (!noteData) return;
+    try { await navigator.clipboard.writeText(noteData.note); toast("Copied", 1500); }
+    catch (_) { toast("Could not copy — select the text instead.", 2600); }
+  });
+  $("noteSave").addEventListener("click", () => {
+    if (!noteData) return;
+    const blob = new Blob([noteData.note], { type: "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = noteData.filename || "aurora-note.txt";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  });
+  $("notePrint").addEventListener("click", () => {
+    if (!noteData) return;
+    // A print window, because this is the thing people actually carry in.
+    const w = window.open("", "_blank", "width=760,height=900");
+    if (!w) { toast("Allow pop-ups to print.", 2600); return; }
+    w.document.write(
+      "<title>" + escapeHtml(noteData.filename || "Aurora note") + "</title>"
+      + "<style>body{font:13px/1.65 ui-monospace,Menlo,monospace;white-space:pre-wrap;"
+      + "padding:38px 42px;color:#111;max-width:70ch}</style>"
+      + escapeHtml(noteData.note));
+    w.document.close();
+    w.focus();
+    w.print();
+  });
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
    Reminders. Parsed and stored server-side; this surfaces them, and raises
    the ones that have come due — which is the whole point of the feature:
    advice nobody follows up on is decoration.
@@ -4279,6 +4477,8 @@ window.addEventListener("beforeunload", () => { Camera.close(); Audio.stopMic();
 applyPrefs();
 Studio.wire();
 wireLibrary();
+wireHistorySearch();
+wireNote();
 loadLibrary();
 // Due reminders are raised on open, then every ten minutes while the app is
 // left running.
