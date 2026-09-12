@@ -1,0 +1,4101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#000000" />
+<title>Aurora — Multimodal Companion</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  /* ═══════════════════════════════════════════════════════════════════════
+     iOS 26 "Liquid Glass" — obsidian base, refractive materials,
+     concentric curvature, specular overhead rim light.
+     ═══════════════════════════════════════════════════════════════════ */
+  :root {
+    --ai-text: #f4f4f6;
+    --bubble-tint: rgba(38, 38, 42, 0.7);
+    --muted: #71717a;
+    --r-outer: 28px;
+    --r-inner: 20px;
+    --r-pill: 22px;
+  }
+
+  /* Appearance. Light mode is a genuine inversion: the shader renders the
+     wave as saturated ink on paper rather than emissive light on black. */
+  :root {
+    --bg: #000000; --chrome-tint: 255,255,255; --chrome-a: .055;
+    --text-dim: #b8b8c0; --ink: #05050a; --halo: 255,255,255;
+    --glass-edge: .14; --panel: 20,20,25; --panel-a: .72;
+  }
+  html[data-theme="graphite"] { --bg: #0c0c11; --chrome-a: .075; }
+  html[data-theme="midnight"] { --bg: #05070f; --chrome-tint: 190,215,255; --chrome-a: .07; }
+  html[data-theme="contrast"] { --bg: #000000; --chrome-a: .13; --text-dim: #e4e4e7; }
+  html[data-theme="light"] {
+    --bg: #f2f3f7; --chrome-tint: 255,255,255; --chrome-a: .58;
+    --text-dim: #55555f; --ink: #0b0b12; --halo: 255,255,255;
+    --glass-edge: .55; --panel: 255,255,255; --panel-a: .78;
+  }
+  html, body { height: 100%; background: var(--bg); overscroll-behavior: none; }
+  body {
+    margin: 0;
+    color: var(--ai-text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  .lg {
+    background: rgba(255, 255, 255, 0.035);
+    backdrop-filter: blur(40px) saturate(210%);
+    -webkit-backdrop-filter: blur(40px) saturate(210%);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: inset 0 1px 1px rgba(255,255,255,0.22), 0 24px 48px -12px rgba(0,0,0,0.85);
+  }
+  .lg-bar {
+    background: rgba(255, 255, 255, 0.03);
+    backdrop-filter: blur(36px) saturate(200%);
+    -webkit-backdrop-filter: blur(36px) saturate(200%);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 1px 1px rgba(255,255,255,0.18), 0 20px 40px -14px rgba(0,0,0,0.8);
+  }
+  .lg-tint {
+    background: var(--bubble-tint);
+    backdrop-filter: blur(40px) saturate(210%);
+    -webkit-backdrop-filter: blur(40px) saturate(210%);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: inset 0 1px 1px rgba(255,255,255,0.22), 0 24px 48px -12px rgba(0,0,0,0.85);
+  }
+  /* ── iOS 26 Liquid Glass ────────────────────────────────────────────────
+     Read off the reference: a convex lens, a bright specular rim that is
+     brightest top-left and bottom-right, faint chromatic dispersion where the
+     edge refracts, and a liquid squash-and-settle on touch. */
+  .press {
+    transition: transform 260ms cubic-bezier(.22,1.4,.36,1),
+                box-shadow 260ms cubic-bezier(.22,1,.36,1),
+                background-color 200ms ease;
+    will-change: transform;
+  }
+  .press:active { transform: scale(.93); }
+
+  .bubble {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    background: rgba(var(--chrome-tint), var(--chrome-a));
+    backdrop-filter: blur(42px) saturate(215%);
+    -webkit-backdrop-filter: blur(42px) saturate(215%);
+    border: 1px solid rgba(255,255,255,var(--glass-edge));
+    box-shadow:
+      inset 0 1.2px 1.2px rgba(255,255,255,.42),      /* top specular cap   */
+      inset 0 -1px 1.5px rgba(255,255,255,.14),       /* lower rim bounce   */
+      inset 0 0 22px rgba(255,255,255,.06),           /* body scatter       */
+      0 10px 26px -8px rgba(0,0,0,.72);
+  }
+  /* Convex body: light gathers at the top and refracts out of the bottom. */
+  .bubble::before {
+    content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 1;
+    background:
+      radial-gradient(125% 82% at 50% -22%, rgba(255,255,255,.34), rgba(255,255,255,0) 58%),
+      radial-gradient(95% 65% at 50% 122%, rgba(255,255,255,.14), rgba(255,255,255,0) 62%);
+  }
+  /* Chromatic dispersion on the rim, as seen on the reference lens. */
+  .bubble::after {
+    content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 2;
+    padding: 1px;
+    background: conic-gradient(from 210deg,
+      rgba(255,180,150,.42), rgba(255,255,255,.60) 18%, rgba(150,215,255,.45) 34%,
+      rgba(255,255,255,.10) 52%, rgba(190,170,255,.38) 70%, rgba(255,225,170,.45) 86%,
+      rgba(255,180,150,.42));
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    opacity: .55;
+    transition: opacity 260ms ease;
+  }
+  .bubble:hover::after { opacity: .85; }
+  /* Liquid response: squash on press, overshoot back on release. */
+  .bubble:active { transform: scale(.90); }
+  .bubble:active::after { opacity: 1; }
+
+  /* Sheen wipes across the lens on press. */
+  .bubble .sheen {
+    position: absolute; top: -60%; bottom: -60%; width: 40%; left: -70%;
+    background: linear-gradient(100deg, rgba(255,255,255,0), rgba(255,255,255,.42), rgba(255,255,255,0));
+    transform: skewX(-16deg); pointer-events: none; opacity: 0; z-index: 3;
+  }
+  .bubble:active .sheen { animation: sheen 640ms cubic-bezier(.22,1,.36,1); }
+  @keyframes sheen {
+    0% { left: -70%; opacity: 0; } 15% { opacity: .95; } 100% { left: 130%; opacity: 0; }
+  }
+  .bubble > *:not(.sheen) { position: relative; z-index: 4; }
+
+  /* ── Glass dropdown ─────────────────────────────────────────────────── */
+  .gdrop { position: relative; }
+  .gdrop-btn {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 11.5px; font-weight: 600; letter-spacing: -.01em;
+    color: #e4e4e7; border-radius: 999px; padding: 6px 10px 6px 12px;
+    cursor: pointer; white-space: nowrap; max-width: 40vw; overflow: hidden;
+  }
+  .gdrop-btn .cap { overflow: hidden; text-overflow: ellipsis; }
+  .gdrop-menu {
+    position: absolute; top: calc(100% + 10px); left: 50%;
+    transform: translateX(-50%) translateY(-8px) scale(.96);
+    min-width: 232px; max-height: 58vh; overflow-y: auto;
+    border-radius: 22px; padding: 6px;
+    background: rgba(var(--panel), var(--panel-a));
+    backdrop-filter: blur(48px) saturate(200%);
+    -webkit-backdrop-filter: blur(48px) saturate(200%);
+    border: 1px solid rgba(255,255,255,.14);
+    box-shadow: inset 0 1.2px 1.2px rgba(255,255,255,.34), 0 28px 60px -14px rgba(0,0,0,.9);
+    opacity: 0; pointer-events: none; z-index: 60;
+    transition: opacity 220ms cubic-bezier(.22,1,.36,1), transform 260ms cubic-bezier(.22,1.3,.36,1);
+    scrollbar-width: none;
+  }
+  .gdrop-menu::-webkit-scrollbar { display: none; }
+  .gdrop.open .gdrop-menu { opacity: 1; pointer-events: auto; transform: translateX(-50%) translateY(0) scale(1); }
+  .gdrop-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    width: 100%; text-align: left; padding: 9px 12px; border-radius: 16px;
+    font-size: 13px; color: #e4e4e7; cursor: pointer;
+    transition: background-color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1);
+  }
+  .gdrop-item:hover { background: rgba(255,255,255,.09); }
+  .gdrop-item:active { transform: scale(.97); }
+  .gdrop-item.sel { background: rgba(255,255,255,.13); }
+  .gdrop-item .note { font-size: 10.5px; color: #8b8b93; white-space: nowrap; }
+  .gdrop-item .tick { width: 14px; flex: none; opacity: 0; }
+  .gdrop-item.sel .tick { opacity: 1; }
+
+  #viz { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; pointer-events: none; }
+
+  /* ── Image Studio ─────────────────────────────────────────────────────── */
+  #studioScrim {
+    position: fixed; inset: 0; z-index: 58; opacity: 0; visibility: hidden;
+    background: rgba(4,5,8,.55); backdrop-filter: blur(3px);
+    transition: opacity 340ms ease, visibility 0s linear 340ms;
+  }
+  body.studio-open #studioScrim { opacity: 1; visibility: visible; transition-delay: 0s; }
+
+  #studio {
+    position: fixed; z-index: 59; right: 14px; bottom: 14px; top: 14px;
+    width: min(430px, calc(100vw - 28px));
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 16px 16px 14px;
+    border-radius: 26px; overflow: hidden;
+    background: var(--glass-bg, rgba(22,23,28,.72));
+    backdrop-filter: blur(42px) saturate(215%);
+    -webkit-backdrop-filter: blur(42px) saturate(215%);
+    border: 1px solid rgba(255,255,255,.10);
+    box-shadow: 0 28px 80px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.10);
+    transform: translateX(22px) scale(.985); opacity: 0; visibility: hidden;
+    transition: opacity 360ms cubic-bezier(.22,1,.36,1),
+                transform 360ms cubic-bezier(.22,1,.36,1),
+                visibility 0s linear 360ms;
+  }
+  body.studio-open #studio {
+    opacity: 1; visibility: visible; transform: none; transition-delay: 0s;
+  }
+  .st-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .st-title { font-size: 15px; font-weight: 650; color: var(--ink, #e9e9ee); letter-spacing: .01em; }
+  .st-sub { font-size: 11.5px; color: #8b8b95; margin-top: 2px; }
+  .st-x { width: 30px; height: 30px; border-radius: 999px; display: flex;
+          align-items: center; justify-content: center; color: #b9b9c2; flex: none; }
+
+  .st-stage {
+    position: relative; flex: 1 1 auto; min-height: 150px;
+    border-radius: 18px; overflow: hidden;
+    background: repeating-conic-gradient(rgba(255,255,255,.035) 0% 25%, transparent 0% 50%) 50%/16px 16px;
+    border: 1px solid rgba(255,255,255,.07);
+    display: flex; align-items: center; justify-content: center;
+  }
+  #stCanvas { max-width: 100%; max-height: 100%; display: block; border-radius: 12px; }
+  .st-empty { position: absolute; inset: 0; display: flex; flex-direction: column;
+              align-items: center; justify-content: center; gap: 8px;
+              color: #6f6f7a; font-size: 12px; pointer-events: none; }
+  .st-stage.drag { outline: 2px dashed rgba(120,230,200,.55); outline-offset: -6px; }
+  .st-busy { position: absolute; inset: 0; display: flex; gap: 9px;
+             align-items: center; justify-content: center;
+             background: rgba(8,9,12,.55); color: #d6d6de; font-size: 12.5px; }
+  .st-spin { width: 15px; height: 15px; border-radius: 999px;
+             border: 2px solid rgba(255,255,255,.22); border-top-color: #5fe6c0;
+             animation: st-rot .8s linear infinite; }
+  @keyframes st-rot { to { transform: rotate(360deg); } }
+
+  .st-say { font-size: 12.5px; line-height: 1.45; color: var(--ink, #dcdce4);
+            background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.07);
+            border-radius: 13px; padding: 9px 11px; max-height: 92px; overflow-y: auto; }
+
+  .cite-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: -2px; }
+  .cite-lead { font-size: 10px; letter-spacing: .10em; text-transform: uppercase;
+               color: #6f6f7a; margin-right: 2px; }
+  .cite { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px 3px 5px;
+          border-radius: 8px; font-size: 11px; color: #b9c4cc; text-decoration: none;
+          background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09);
+          transition: background .18s ease, border-color .18s ease; }
+  .cite b { display: inline-flex; align-items: center; justify-content: center;
+            width: 14px; height: 14px; border-radius: 4px; font-size: 9.5px;
+            background: rgba(95,230,192,.22); color: #8ff0d6; font-weight: 700; }
+  .cite:hover { background: rgba(255,255,255,.10); border-color: rgba(95,230,192,.34); }
+
+  .st-objs { display: flex; flex-wrap: wrap; gap: 6px; max-height: 84px;
+             overflow-y: auto; padding-right: 2px; }
+  .st-obj { padding: 5px 9px; border-radius: 9px; font-size: 11.5px; color: #cfd6da;
+            background: rgba(95,230,192,.10); border: 1px solid rgba(95,230,192,.26); }
+  .st-obj:hover:not(:disabled) { background: rgba(95,230,192,.20); }
+  .st-obj:disabled { opacity: .5; }
+
+  .st-tabs { display: flex; gap: 6px; align-items: center; }
+  .st-tab { flex: 1; padding: 7px 4px; border-radius: 11px; font-size: 12px;
+            color: #9a9aa4; background: rgba(255,255,255,.04);
+            border: 1px solid rgba(255,255,255,.06); transition: all .22s ease; }
+  .st-tab.on { color: #0c0d10; background: rgba(225,228,236,.92); font-weight: 620; }
+  .st-tab.st-plus { flex: none; width: 34px; font-size: 16px; line-height: 1; }
+
+  .st-panel { display: none; flex-direction: column; gap: 8px; }
+  .st-panel.on { display: flex; }
+  .st-row { display: flex; gap: 7px; align-items: center; }
+  .st-wrap { flex-wrap: wrap; }
+  .st-input { flex: 1; min-width: 0; background: rgba(255,255,255,.05);
+              border: 1px solid rgba(255,255,255,.09); border-radius: 12px;
+              padding: 9px 11px; font-size: 12.5px; color: var(--ink, #e8e8ef); outline: none; }
+  .st-input::placeholder { color: #6e6e79; }
+  .st-input:focus { border-color: rgba(120,230,200,.45); }
+  .st-go { padding: 9px 15px; border-radius: 12px; font-size: 12.5px; font-weight: 620;
+           color: #06251e; background: linear-gradient(180deg,#7defcb,#42c9a6); flex: none; }
+  .st-chip { padding: 7px 11px; border-radius: 11px; font-size: 12px; color: #c2c2cb;
+             background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); }
+  .st-chip:hover { background: rgba(255,255,255,.09); }
+  .st-reset { align-self: flex-start; margin-top: 2px; }
+
+  .st-films { display: grid; grid-template-columns: repeat(5, 1fr); gap: 7px;
+              max-height: 168px; overflow-y: auto; padding-right: 2px; }
+  .st-film { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .st-film canvas { width: 100%; aspect-ratio: 1; border-radius: 9px; display: block;
+                    border: 1.5px solid transparent; object-fit: cover; }
+  .st-film.on canvas { border-color: #5fe6c0; }
+  .st-film span { font-size: 9.5px; color: #8d8d97; letter-spacing: .02em; }
+  .st-film.on span { color: #cfeee4; }
+
+  .st-slide { display: grid; grid-template-columns: 74px 1fr 34px; align-items: center;
+              gap: 9px; font-size: 11.5px; color: #9b9ba5; }
+  .st-slide i { font-style: normal; text-align: right; color: #c9c9d2; font-variant-numeric: tabular-nums; }
+  .st-slide input[type=range] { -webkit-appearance: none; appearance: none; height: 3px;
+              border-radius: 99px; background: rgba(255,255,255,.16); outline: none; }
+  .st-slide input[type=range]::-webkit-slider-thumb { -webkit-appearance: none;
+              width: 13px; height: 13px; border-radius: 99px; background: #e6e6ee;
+              box-shadow: 0 1px 4px rgba(0,0,0,.45); cursor: pointer; }
+
+  .st-foot { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+  .st-spacer { flex: 1; }
+
+  @media (max-width: 520px) {
+    #studio { left: 10px; right: 10px; top: 10px; bottom: 10px; width: auto; }
+    .st-films { grid-template-columns: repeat(4, 1fr); }
+  }
+
+  /* ── Launch → live chrome reveal ────────────────────────────────────── */
+  .chrome {
+    opacity: 0;
+    transform: translateY(24px);
+    transition: opacity 700ms cubic-bezier(0.22,1,0.36,1), transform 700ms cubic-bezier(0.22,1,0.36,1),
+                visibility 0s linear 700ms;
+    pointer-events: none;
+    /* visibility (unlike pointer-events) cannot be re-enabled by a child, so
+       nothing inside can be invisible-but-clickable during the launch state. */
+    visibility: hidden;
+  }
+  body.stage-live .chrome {
+    opacity: 1; transform: translateY(0);
+    visibility: visible; transition-delay: 0s;
+  }
+  /* A bar that spans the viewport only to place icons at its edges opts out
+     with .pointer-events-none, re-enabling its children individually. This
+     rule must honour that opt-out: (0,2,1) would otherwise beat Tailwind's
+     (0,1,0) utility and the bar would swallow every click aimed at the
+     composer sitting underneath it. */
+  body.stage-live .chrome:not(.pointer-events-none) { pointer-events: auto; }
+
+  #launchPrompt {
+    position: fixed; left: 0; right: 0; top: 74%;
+    text-align: center; z-index: 20;
+    color: #6b6b74; font-size: 13.5px; letter-spacing: 0.16em; font-weight: 600;
+    transition: opacity 500ms ease;
+    pointer-events: none;
+  }
+  body.stage-live #launchPrompt { opacity: 0; }
+  /* Before first contact the header is hidden, so the rail rides higher. */
+  /* Navigation bubbles sit slightly dimmed before first contact, but remain
+     fully interactive — a control the user can see must be clickable. */
+  body.stage-launch #menuBtn,
+  body.stage-launch #settingsBtn,
+  body.stage-launch #expandBtn { opacity: .72; }
+  #menuBtn, #settingsBtn, #expandBtn { transition: opacity 600ms cubic-bezier(.22,1,.36,1); }
+
+  .user-bubble {
+    color: #ebebec; font-size: 15.5px; line-height: 1.45;
+    border-radius: var(--r-pill); padding: 12px 20px; max-width: 80%;
+  }
+  /* Dark ink with a hairline luminous rim: the glow lifts the glyphs off
+     whatever the ribbon is doing behind them, so it reads cleanly without the
+     harshness of pure white. */
+  .ai-text {
+    color: var(--ink);
+    font-size: 17px; line-height: 1.65; letter-spacing: -0.005em;
+    font-weight: 600;
+    text-shadow:
+      0 0 1px rgba(var(--halo), 1),
+      0 0 1.6px rgba(var(--halo), 1),
+      0 0 3px rgba(var(--halo), .8),
+      0 0 8px rgba(var(--halo), .38),
+      0 0 18px rgba(var(--halo), .16);
+  }
+  html[data-theme="light"] .ai-text {
+    text-shadow: 0 0 1px rgba(255,255,255,.9), 0 1px 2px rgba(0,0,0,.06);
+  }
+
+  .react-btn { color: var(--muted); transition: color 140ms ease, transform 140ms ease; }
+  .react-btn:hover { color: #a1a1aa; }
+  .react-btn:active { transform: scale(0.88); }
+  .react-btn.up-active { color: #4ade80; }
+  .react-btn.down-active { color: #fb7185; }
+
+  #scroller { -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  #scroller::-webkit-scrollbar { display: none; }
+  #sessionList::-webkit-scrollbar { display: none; }
+
+  .msg-in { animation: msgIn 420ms cubic-bezier(0.22,1,0.36,1) both; }
+  @keyframes msgIn { from { opacity:0; transform: translateY(10px) scale(.985);} to {opacity:1;transform:none;} }
+
+  .beacon { width:6px;height:6px;border-radius:999px;background:#22c55e;
+            box-shadow:0 0 8px 1px rgba(34,197,94,.85); animation: beat 2.4s ease-in-out infinite; flex:none; }
+  @keyframes beat { 0%,100%{opacity:1;} 50%{opacity:.4;} }
+
+  .metric {
+    font-variant-numeric: tabular-nums; font-size: 10.5px; letter-spacing: .04em;
+    color: #a1a1aa; background: rgba(255,255,255,.055);
+    border: 1px solid rgba(255,255,255,.07); border-radius: 999px;
+    padding: 3px 9px; white-space: nowrap;
+  }
+
+  /* ── Camera PIP ─────────────────────────────────────────────────────── */
+  #pip {
+    position: fixed; z-index: 45; width: 168px;
+    border-radius: var(--r-outer); padding: 6px;   /* 28 − 6 = 22 inner */
+    opacity: 0; transform: scale(.9) translateY(-8px);
+    transition: opacity 280ms cubic-bezier(.22,1,.36,1), transform 280ms cubic-bezier(.22,1,.36,1);
+    pointer-events: none; touch-action: none; cursor: grab;
+  }
+  #pip.on { opacity:1; transform:none; pointer-events:auto; }
+  #pip.dragging { cursor: grabbing; transition: none; }
+  #pipVideo { width:100%; aspect-ratio:4/3; object-fit:cover; border-radius:22px; background:#0a0a0a; display:block; transform:scaleX(-1); }
+  .sensor { display:flex;align-items:center;gap:5px;font-size:9px;font-weight:700;letter-spacing:.13em;color:#86efac;padding:6px 4px 2px; }
+
+  #shutter { position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:60; }
+  #shutter.flash { animation: flash 380ms ease-out; }
+  @keyframes flash { 0%{opacity:0;} 8%{opacity:.85;} 100%{opacity:0;} }
+
+  .led { position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:999px;background:#22c55e;
+         box-shadow:0 0 8px 1px rgba(34,197,94,.9); opacity:0; transition:opacity 180ms ease; }
+  .led.on { opacity:1; animation: beat 2s ease-in-out infinite; }
+
+  /* When the drawer is open the status chip lifts clear of it. */
+  body.drawer-open #statusChip { transform: translateY(-58px) !important; }
+  #statusChip { transition: transform 320ms cubic-bezier(.22,1,.36,1); }
+  #drawer { transform: translateY(150%); opacity:0;
+            transition: transform 320ms cubic-bezier(.22,1,.36,1), opacity 220ms ease; pointer-events:none; }
+  #drawer.open { transform:none; opacity:1; pointer-events:auto; }
+
+  .chip { font-size:10.5px; letter-spacing:.14em; font-weight:600; }
+
+  .dot-typing span { display:inline-block;width:5px;height:5px;margin-right:4px;border-radius:999px;
+                     background:#52525b; animation: dot 1.2s infinite ease-in-out; }
+  .dot-typing span:nth-child(2){animation-delay:.16s;} .dot-typing span:nth-child(3){animation-delay:.32s;}
+  @keyframes dot { 0%,60%,100%{transform:translateY(0);opacity:.4;} 30%{transform:translateY(-4px);opacity:1;} }
+
+  /* ── Sidebar ────────────────────────────────────────────────────────── */
+  #sidebar {
+    position: fixed; left: 0; top: 0; width: 20rem; height: 100%;
+    background: rgba(var(--panel), calc(var(--panel-a) + .12));
+    backdrop-filter: blur(48px) saturate(180%); -webkit-backdrop-filter: blur(48px) saturate(180%);
+    border-right: 1px solid rgba(255,255,255,.1);
+    z-index: 50; transform: translateX(-100%);
+    transition: transform 300ms cubic-bezier(.22,1,.36,1);
+    display: flex; flex-direction: column;
+  }
+  #sidebar.open { transform: none; }
+  #scrim { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 49;
+           opacity: 0; pointer-events: none; transition: opacity 300ms ease; }
+  #scrim.on { opacity: 1; pointer-events: auto; }
+  .session-row { border-radius: var(--r-inner); }
+  .session-row.active { background: rgba(255,255,255,.09); }
+
+  /* ── Document scanner: a normal glass pill ──────────────────────────── */
+  #vessel {
+    position: fixed; left: 50%;
+    transform: translateX(-50%) translateY(10px) scale(.96);
+    bottom: 150px; z-index: 46;
+    width: min(420px, 86vw);
+    border-radius: 999px;
+    padding: 12px 18px;
+    display: flex; align-items: center; gap: 12px;
+    background: rgba(255, 255, 255, 0.045);
+    backdrop-filter: blur(40px) saturate(210%);
+    -webkit-backdrop-filter: blur(40px) saturate(210%);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 1px 1px rgba(255,255,255,.22), 0 24px 48px -12px rgba(0,0,0,.85);
+    opacity: 0; pointer-events: none; overflow: hidden;
+    transition: opacity 300ms cubic-bezier(.22,1,.36,1), transform 300ms cubic-bezier(.22,1,.36,1);
+  }
+  #vessel.on { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); pointer-events: auto; }
+
+  .vessel-icon {
+    width: 30px; height: 30px; border-radius: 999px; flex: none;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(255,255,255,.10);
+    border: 1px solid rgba(255,255,255,.14);
+    color: #e4e4e7;
+  }
+  .vessel-text { min-width: 0; flex: 1; }
+  #vesselName { font-size: 13px; font-weight: 600; color: rgba(255,255,255,.94);
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #vesselMeta { font-size: 10px; letter-spacing: .14em; font-weight: 700;
+                color: rgba(255,255,255,.55); margin-top: 2px; }
+
+  /* Scan line sweeping the pill while the document is processed. */
+  .scanline {
+    position: absolute; top: 0; bottom: 0; width: 90px; left: -90px;
+    background: linear-gradient(90deg, rgba(255,255,255,0), rgba(190,230,255,.35) 45%,
+                rgba(255,255,255,.55) 50%, rgba(255,214,170,.3) 56%, rgba(255,255,255,0));
+    filter: blur(2px); pointer-events: none;
+    animation: sweep 1900ms cubic-bezier(.5,0,.5,1) infinite;
+  }
+  @keyframes sweep { 0% { left: -110px; } 100% { left: 100%; } }
+
+  /* ── Specialist rail: always visible, never buried in a menu ──────────── */
+  #expertRail {
+    position: fixed; left: 0; right: 0; z-index: 39;
+    top: calc(max(14px, env(safe-area-inset-top)) + 58px);
+    /* `safe` matters: with plain `center`, an overflowing flex row spills
+       equally both ways and the first chip becomes unreachable. */
+    display: flex; justify-content: safe center; gap: 8px;
+    padding: 0 14px; pointer-events: none;
+    overflow-x: auto; scrollbar-width: none;
+    scroll-padding-inline: 14px;
+  }
+  #expertRail::-webkit-scrollbar { display: none; }
+  .exp-chip {
+    pointer-events: auto; flex: none;
+    display: flex; align-items: center; gap: 7px;
+    padding: 7px 13px 7px 10px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 600; letter-spacing: -.01em;
+    color: #b8b8c0; cursor: pointer; white-space: nowrap;
+  }
+  .exp-chip .dot {
+    width: 7px; height: 7px; border-radius: 999px; flex: none;
+    box-shadow: 0 0 8px 1px currentColor; opacity: .55;
+    transition: opacity 260ms ease, transform 260ms cubic-bezier(.22,1.4,.36,1);
+  }
+  .exp-chip .role { font-size: 10px; color: #6b6b76; font-weight: 600; }
+  .exp-chip.on { color: #fff; }
+  .exp-chip.on .dot { opacity: 1; transform: scale(1.35); }
+  .exp-chip.on .role { color: #a1a1aa; }
+
+  /* ── Full-screen handover ─────────────────────────────────────────────
+     The shader does the heavy lifting: the wave gathers to white, the palette
+     is swapped at peak brightness, then blooms out in the new spectrum. This
+     layer only adds the screen-wide light spill and the specialist's name,
+     timed to land exactly on that peak (~330ms of a 1250ms sequence). */
+  #expertVeil {
+    position: fixed; inset: 0; z-index: 70; pointer-events: none;
+    opacity: 0; display: flex; align-items: center; justify-content: center;
+  }
+  #expertVeil.run { animation: veilRun 1250ms linear forwards; }
+  html.reduce-motion #expertVeil.run,
+  html.reduce-motion #expertVeil.run #veilWash,
+  html.reduce-motion #expertVeil.run #veilText,
+  html.reduce-motion .bubble:active .sheen { animation: none !important; }
+  html.reduce-motion #settings.on { animation: none !important; transform: none; opacity: 1; }
+  #veilWash {
+    position: absolute; inset: 0; opacity: 0;
+    background:
+      radial-gradient(circle at var(--ox,50%) var(--oy,50%),
+        rgba(255,255,255,.92) 0%,
+        color-mix(in srgb, var(--accent,#8b9cff) 70%, white) 14%,
+        color-mix(in srgb, var(--accent,#8b9cff) 55%, transparent) 34%,
+        rgba(0,0,0,0) 68%);
+    mix-blend-mode: screen;
+  }
+  #expertVeil.run #veilWash { animation: washFlash 1250ms cubic-bezier(.33,0,.15,1) forwards; }
+  #veilText { position: relative; text-align: center; opacity: 0; }
+  #expertVeil.run #veilText { animation: veilText 1250ms cubic-bezier(.22,1,.36,1) forwards; }
+  #veilName {
+    font-size: clamp(34px, 8vw, 74px); font-weight: 700; letter-spacing: -.03em;
+    color: #fff; line-height: 1;
+    text-shadow: 0 0 40px rgba(255,255,255,.65), 0 0 120px var(--accent,#8b9cff);
+  }
+  #veilTitle {
+    margin-top: 12px; font-size: 11.5px; font-weight: 700;
+    letter-spacing: .34em; color: rgba(255,255,255,.78);
+  }
+  @keyframes veilRun { 0%, 88% { opacity: 1; } 100% { opacity: 0; } }
+  /* Gather (0-26%), hold the peak (26-34%), then release with the shader. */
+  @keyframes washFlash {
+    0%   { opacity: 0;   transform: scale(.55); }
+    26%  { opacity: .95; transform: scale(1.05); }
+    34%  { opacity: .88; transform: scale(1.18); }
+    100% { opacity: 0;   transform: scale(2.1); }
+  }
+  @keyframes veilText {
+    0%   { opacity: 0; transform: scale(.9) translateY(10px); filter: blur(12px); }
+    26%  { opacity: 1; transform: scale(1) translateY(0);     filter: blur(0); }
+    62%  { opacity: 1; transform: scale(1.02) translateY(0);  filter: blur(0); }
+    100% { opacity: 0; transform: scale(1.08) translateY(-8px); filter: blur(5px); }
+  }
+
+  /* ── Settings sheet ───────────────────────────────────────────────────
+     Opens by spreading sideways out of the gear, then filling downward — the
+     liquid-glass behaviour from the reference, where a control stretches into
+     a surface rather than popping into existence. */
+  #settingsScrim {
+    position: fixed; inset: 0; z-index: 64; background: rgba(0,0,0,.42);
+    backdrop-filter: blur(2px); opacity: 0; pointer-events: none;
+    transition: opacity 280ms ease;
+  }
+  #settingsScrim.on { opacity: 1; pointer-events: auto; }
+
+  #settings {
+    position: fixed; z-index: 65;
+    top: calc(max(14px, env(safe-area-inset-top)) + 62px);
+    right: 14px; width: min(348px, calc(100vw - 28px));
+    max-height: min(74vh, 640px); overflow-y: auto;
+    border-radius: 26px; padding: 8px;
+    background: rgba(var(--panel), var(--panel-a));
+    backdrop-filter: blur(52px) saturate(200%);
+    -webkit-backdrop-filter: blur(52px) saturate(200%);
+    border: 1px solid rgba(255,255,255,.14);
+    box-shadow: inset 0 1.2px 1.2px rgba(255,255,255,.34), 0 34px 70px -18px rgba(0,0,0,.92);
+    transform-origin: calc(100% - 22px) -14px;
+    transform: scale(.14, .14); opacity: 0; pointer-events: none;
+    scrollbar-width: none;
+  }
+  #settings::-webkit-scrollbar { display: none; }
+  #settings.on { opacity: 1; pointer-events: auto; animation: sheetSpread 620ms cubic-bezier(.22,1.16,.28,1) forwards; }
+  #settings.off { animation: sheetCollapse 300ms cubic-bezier(.4,0,.7,.4) forwards; }
+  @keyframes sheetSpread {
+    0%   { transform: scale(.16, .16); opacity: 0;  border-radius: 999px; }
+    38%  { transform: scale(1.02, .30); opacity: 1; border-radius: 40px; }
+    66%  { transform: scale(.99, 1.04); border-radius: 28px; }
+    100% { transform: scale(1, 1); opacity: 1; border-radius: 26px; }
+  }
+  @keyframes sheetCollapse {
+    0%   { transform: scale(1,1); opacity: 1; }
+    45%  { transform: scale(1.0,.28); opacity: .9; border-radius: 40px; }
+    100% { transform: scale(.16,.16); opacity: 0; border-radius: 999px; }
+  }
+
+  .set-group { padding: 6px 4px 10px; }
+  .set-head {
+    font-size: 10px; font-weight: 700; letter-spacing: .18em;
+    color: #6e6e79; padding: 8px 12px 6px;
+  }
+  .set-row {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    padding: 10px 12px; border-radius: 16px; cursor: pointer;
+    font-size: 13.5px; color: #e7e7ea; text-align: left;
+    transition: background-color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1);
+  }
+  .set-row:hover { background: rgba(255,255,255,.07); }
+  .set-row:active { transform: scale(.985); }
+  .set-row .ico { width: 16px; flex: none; color: #9a9aa4; display: flex; }
+  .set-row .lbl { flex: 1; min-width: 0; }
+  .set-row .val { font-size: 12px; color: #8b8b95; white-space: nowrap; }
+  .set-row.danger { color: #fb7185; }
+  .set-row.danger .ico { color: #fb7185; }
+
+  .seg { display: flex; gap: 4px; padding: 4px 12px 2px; }
+  .seg button {
+    flex: 1; padding: 7px 6px; border-radius: 13px; font-size: 11.5px; font-weight: 600;
+    color: #9a9aa4; background: rgba(255,255,255,.05);
+    border: 1px solid rgba(255,255,255,.07); cursor: pointer;
+    transition: all 180ms cubic-bezier(.22,1,.36,1);
+  }
+  .seg button:hover { color: #d4d4d8; }
+  .seg button.on { color: #fff; background: rgba(255,255,255,.15); border-color: rgba(255,255,255,.2); }
+
+  .swch { width: 40px; height: 24px; border-radius: 999px; flex: none; position: relative;
+          background: rgba(255,255,255,.12); transition: background-color 220ms ease; }
+  .swch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+                 border-radius: 999px; background: #fff;
+                 transition: transform 260ms cubic-bezier(.22,1.4,.36,1); }
+  .swch.on { background: #34d399; }
+  .swch.on::after { transform: translateX(16px); }
+
+  /* Announcement when a question is handed to a different specialist. */
+  .handoff {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 11px; font-weight: 600; letter-spacing: .06em;
+    padding: 6px 12px; border-radius: 999px; color: #d4d4d8;
+    background: rgba(255,255,255,.05);
+    border: 1px solid rgba(255,255,255,.12);
+    animation: handoffIn 520ms cubic-bezier(.22,1.3,.36,1) both;
+  }
+  @keyframes handoffIn {
+    from { opacity: 0; transform: translateY(8px) scale(.94); }
+    to   { opacity: 1; transform: none; }
+  }
+  html[data-theme="light"] .set-row,
+  html[data-theme="light"] .gdrop-item,
+  html[data-theme="light"] #veilName { color: #16161c; }
+  html[data-theme="light"] .set-head,
+  html[data-theme="light"] .set-row .val,
+  html[data-theme="light"] .gdrop-item .note { color: #6b6b78; }
+  html[data-theme="light"] .exp-chip { color: #44444f; }
+  html[data-theme="light"] .exp-chip.on { color: #0b0b12; }
+  html[data-theme="light"] .metric { color: #55555f; background: rgba(0,0,0,.05);
+                                     border-color: rgba(0,0,0,.08); }
+  html[data-theme="light"] .user-bubble { color: #15151b; }
+  html[data-theme="light"] #launchPrompt { color: #7a7a86; }
+  html[data-theme="light"] .lg, html[data-theme="light"] .lg-bar,
+  html[data-theme="light"] .bubble { color: #23232b; }
+  html[data-theme="light"] #settings, html[data-theme="light"] .gdrop-menu {
+    box-shadow: inset 0 1.2px 1.2px rgba(255,255,255,.9), 0 28px 60px -18px rgba(20,20,40,.28);
+  }
+  #toast { transition: opacity 300ms ease; }
+
+  input, textarea, select { user-select: text; }
+  #dropVeil { position: fixed; inset: 0; z-index: 55; pointer-events: none; opacity: 0;
+              transition: opacity 200ms ease; border: 2px dashed rgba(255,255,255,.35);
+              background: rgba(10,12,20,.55); backdrop-filter: blur(6px);
+              display: flex; align-items: center; justify-content: center;
+              font-size: 15px; letter-spacing: .08em; color: #d4d4d8; font-weight: 600; }
+  #dropVeil.on { opacity: 1; }
+</style>
+</head>
+<body class="relative overflow-hidden stage-launch">
+
+  <canvas id="viz" aria-hidden="true"></canvas>
+  <div id="shutter"></div>
+  <div id="dropVeil">DROP A DOCUMENT TO SCAN</div>
+
+  <div id="launchPrompt">SPEAK, TYPE, OR UPLOAD TO BEGIN</div>
+
+  <!-- ═══ Sidebar ═══ -->
+  <div id="scrim"></div>
+  <aside id="sidebar">
+    <div class="p-3 border-b border-white/10">
+      <button id="newSession" class="press w-full flex items-center justify-center gap-2 py-2.5 text-[13px] font-semibold text-zinc-100 bg-white/10 hover:bg-white/[.14]"
+              style="border-radius: var(--r-inner);">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        New Session
+      </button>
+    </div>
+    <div class="px-4 pt-3 pb-1 text-[10px] font-bold tracking-[.16em] text-zinc-600">HISTORY</div>
+    <div id="sessionList" class="flex-1 overflow-y-auto px-2 pb-4 flex flex-col gap-1"></div>
+    <div class="p-3 border-t border-white/10 text-[10.5px] text-zinc-600 flex items-center justify-between">
+      <span id="sbEngine">—</span>
+      <button id="sbRules" class="press text-zinc-500 hover:text-zinc-300">Learned rules</button>
+    </div>
+  </aside>
+
+  <!-- ═══ Floating glass bubbles + telemetry HUD ═══ -->
+  <button id="menuBtn" class="lg bubble press fixed w-11 h-11 rounded-full flex items-center justify-center text-zinc-200"
+          style="z-index: 46; left: 14px; top: max(14px, env(safe-area-inset-top));" aria-label="History">
+        <span class="sheen"></span>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="15" y2="18"/>
+    </svg>
+  </button>
+
+  <button id="settingsBtn" class="lg bubble press fixed w-11 h-11 rounded-full flex items-center justify-center text-zinc-200"
+          style="z-index: 46; right: 70px; top: max(14px, env(safe-area-inset-top));" aria-label="Settings">
+    <span class="sheen"></span>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="3"/>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.2.53.66.92 1.22 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+    </svg>
+  </button>
+
+  <div id="modelHost" style="position:fixed;left:-9999px;top:0;">
+      <div id="modelDrop" class="gdrop shrink-0">
+        <button class="gdrop-btn bubble press" type="button" title="Active model">
+          <span class="sheen"></span>
+          <span class="cap" id="modelCap">loading…</span>
+          <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div class="gdrop-menu" id="modelMenu"></div>
+      </div>
+
+  </div>
+  <button id="quotaBubble" class="lg bubble press fixed w-11 h-11 rounded-full flex items-center justify-center"
+          style="z-index: 46; right: 126px; top: max(14px, env(safe-area-inset-top));"
+          aria-label="Remaining requests" title="Requests remaining today">
+    <span class="sheen"></span>
+    <svg width="34" height="34" viewBox="0 0 34 34">
+      <circle cx="17" cy="17" r="13" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="2.4"></circle>
+      <circle id="quotaArc2" cx="17" cy="17" r="13" fill="none" stroke="#34d399" stroke-width="2.4"
+              stroke-linecap="round" transform="rotate(-90 17 17)" stroke-dasharray="81.7" stroke-dashoffset="0"></circle>
+      <text id="quotaTxt2" x="17" y="20.4" text-anchor="middle" font-size="9.5" font-weight="700"
+            fill="currentColor" opacity=".85">—</text>
+    </svg>
+  </button>
+
+  <div id="settingsScrim"></div>
+  <aside id="settings" aria-label="Settings"></aside>
+  <div id="studioScrim"></div>
+  <section id="studio" aria-label="Image studio" aria-hidden="true">
+    <header class="st-head">
+      <div>
+        <div class="st-title">Image Studio</div>
+        <div class="st-sub" id="stStatus">Drop a photo, or choose one</div>
+      </div>
+      <button id="stClose" class="bubble press st-x" aria-label="Close studio">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </header>
+
+    <div class="st-stage" id="stStage">
+      <canvas id="stCanvas"></canvas>
+      <div class="st-empty" id="stEmpty">
+        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="2.5"/><circle cx="8.8" cy="9" r="1.9"/><path d="M21 15.5l-4.6-4.3L6 21"/></svg>
+        <span>Drop an image here</span>
+      </div>
+      <div class="st-busy" id="stBusy" hidden><span class="st-spin"></span><span id="stBusyText">Looking…</span></div>
+    </div>
+
+    <div class="st-say" id="stSay" hidden></div>
+    <div class="st-objs" id="stObjs" hidden></div>
+
+    <div class="st-tabs" role="tablist">
+      <button class="st-tab on" data-tab="see"  role="tab">See</button>
+      <button class="st-tab"    data-tab="look" role="tab">Filters</button>
+      <button class="st-tab"    data-tab="tune" role="tab">Adjust</button>
+      <button class="st-tab st-plus" id="stPlus" title="More tools coming" aria-label="More tools">+</button>
+    </div>
+
+    <div class="st-panel on" data-panel="see">
+      <div class="st-row">
+        <input id="stFind" class="st-input" placeholder="Find something — e.g. the mouse hidden between the cats" />
+        <button id="stFindBtn" class="st-go press" aria-label="Find">Find</button>
+      </div>
+      <div class="st-row st-wrap">
+        <button class="st-chip press" data-act="detect">What's in it?</button>
+        <button class="st-chip press" data-act="describe">Describe it</button>
+        <button class="st-chip press" data-act="read">Read the text</button>
+        <button class="st-chip press" data-act="clear" id="stClearMark">Clear highlight</button>
+      </div>
+    </div>
+
+    <div class="st-panel" data-panel="look">
+      <div class="st-films" id="stFilms"></div>
+    </div>
+
+    <div class="st-panel" data-panel="tune">
+      <label class="st-slide"><span>Brightness</span><input type="range" id="sBright" min="50" max="160" value="100"><i>100</i></label>
+      <label class="st-slide"><span>Contrast</span><input type="range" id="sContrast" min="50" max="180" value="100"><i>100</i></label>
+      <label class="st-slide"><span>Saturation</span><input type="range" id="sSat" min="0" max="220" value="100"><i>100</i></label>
+      <label class="st-slide"><span>Warmth</span><input type="range" id="sWarm" min="-60" max="60" value="0"><i>0</i></label>
+      <label class="st-slide"><span>Blur</span><input type="range" id="sBlur" min="0" max="12" value="0"><i>0</i></label>
+      <label class="st-slide"><span>Fade</span><input type="range" id="sFade" min="0" max="60" value="0"><i>0</i></label>
+      <label class="st-slide"><span>Vignette</span><input type="range" id="sVig" min="0" max="100" value="0"><i>0</i></label>
+      <button id="stReset" class="st-chip press st-reset">Reset adjustments</button>
+    </div>
+
+    <footer class="st-foot">
+      <input type="file" id="stFile" accept="image/*" hidden />
+      <button id="stOpen" class="st-chip press">Choose photo</button>
+      <button id="stUseCam" class="st-chip press">Use camera frame</button>
+      <span class="st-spacer"></span>
+      <button id="stSend" class="st-chip press">Send to chat</button>
+      <button id="stSave" class="st-go press">Save</button>
+    </footer>
+  </section>
+
+  <button id="expandBtn" class="lg bubble press fixed w-11 h-11 rounded-full flex items-center justify-center text-zinc-200"
+          style="z-index: 46; right: 14px; top: max(14px, env(safe-area-inset-top));" aria-label="Fullscreen">
+        <span class="sheen"></span>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>
+    </svg>
+  </button>
+
+  <header class="chrome fixed left-0 right-0 z-40 flex justify-center px-3"
+          style="top: calc(max(14px, env(safe-area-inset-top)) + 106px);">
+    <div class="lg-bar rounded-full flex items-center gap-1.5 px-2.5 py-1.5 max-w-full">
+      <span class="beacon shrink-0"></span>
+
+      <span id="mTokens" class="metric hidden sm:inline">P 0 · C 0 · Σ 0</span>
+      <span id="mTraffic" class="metric hidden lg:inline">◧ 0 rpm</span>
+      <span id="mLatency" class="metric">● — ms</span>
+      <span id="mVoice" class="metric hidden lg:inline">voice</span>
+    </div>
+  </header>
+
+  <nav id="expertRail" aria-label="Specialists"></nav>
+
+  <div id="expertVeil" aria-hidden="true">
+    <div id="veilWash"></div>
+    <div id="veilText">
+      <div id="veilName">Aurora</div>
+      <div id="veilTitle">ALL-ROUNDER</div>
+    </div>
+  </div>
+
+  <div id="pip" class="lg">
+    <video id="pipVideo" playsinline muted autoplay></video>
+    <div class="sensor"><span class="beacon"></span> SENSOR ACTIVE</div>
+  </div>
+
+  <!-- ═══ Document scanner pill ═══ -->
+  <div id="vessel">
+    <div class="scanline"></div>
+    <div class="vessel-icon">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>
+      </svg>
+    </div>
+    <div class="vessel-text">
+      <div id="vesselName">document</div>
+      <div id="vesselMeta">SCANNING…</div>
+    </div>
+  </div>
+
+  <!-- ═══ Conversation ═══ -->
+  <main id="scroller" class="chrome relative z-10 h-full overflow-y-auto px-4 pt-[calc(env(safe-area-inset-top)+164px)] pb-[42vh]">
+    <div id="thread" class="mx-auto w-full max-w-2xl flex flex-col gap-7"></div>
+  </main>
+
+  <section id="rulesPanel" class="hidden fixed inset-x-0 top-[calc(env(safe-area-inset-top)+160px)] z-40 px-4">
+    <div class="lg mx-auto w-full max-w-2xl p-2.5 max-h-[46vh] overflow-y-auto" style="border-radius: var(--r-outer);">
+      <div class="flex items-center justify-between px-2 py-1.5 mb-1">
+        <h2 class="text-[12px] font-semibold text-zinc-300 tracking-[.1em]">LEARNED RULES</h2>
+        <button id="closeRules" class="press text-zinc-500 hover:text-zinc-200 text-[11px] px-2 py-1">Close</button>
+      </div>
+      <ul id="rulesList" class="flex flex-col gap-1.5 text-[13px] text-zinc-400"></ul>
+    </div>
+  </section>
+
+  <div id="drawer" class="chrome fixed left-0 right-0 bottom-[92px] z-40 px-4">
+    <form id="typeForm" class="lg mx-auto w-full max-w-2xl flex items-center gap-2 pl-5 pr-1.5 py-1.5" style="border-radius: var(--r-outer);">
+      <input id="typeInput" type="text" autocomplete="off" placeholder="Type a message…"
+             class="flex-1 bg-transparent outline-none text-[15px] text-zinc-100 placeholder:text-zinc-600 py-2" />
+      <button type="submit" aria-label="Send" class="press w-10 h-10 flex items-center justify-center bg-white/90 text-black shrink-0" style="border-radius: var(--r-inner);">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+      </button>
+    </form>
+  </div>
+
+  <!-- ═══ Floating action dock — split so the ribbon centre stays clear ═══ -->
+  <div class="chrome fixed left-0 right-0 z-40 flex items-end justify-between px-5 pointer-events-none"
+       style="bottom: max(18px, env(safe-area-inset-bottom));">
+
+    <div class="flex items-center gap-3 pointer-events-auto">
+      <button id="speakerBtn" class="lg bubble press relative w-12 h-12 rounded-full flex items-center justify-center text-zinc-200" aria-label="Voice output">
+        <span class="sheen"></span><span id="speakerIcon"></span></button>
+      <button id="cameraBtn" class="lg bubble press relative w-12 h-12 rounded-full flex items-center justify-center text-zinc-200" aria-label="Camera" title="Tap to capture, hold to close">
+        <span class="sheen"></span>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>
+        </svg>
+        <span id="camLed" class="led"></span>
+      </button>
+      <button id="studioBtn" class="lg bubble press relative w-12 h-12 rounded-full flex items-center justify-center text-zinc-200" aria-label="Image studio" title="Image studio — look, find, edit">
+        <span class="sheen"></span>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="2.5"/><circle cx="8.8" cy="9" r="1.9"/>
+          <path d="M21 15.5l-4.6-4.3L6 21"/>
+        </svg>
+      </button>
+    </div>
+
+    <div id="statusChip" class="chip bubble press rounded-full px-3.5 py-1.5 text-zinc-400 cursor-pointer pointer-events-auto mb-[86px]" id-collision-guard="1"
+         title="Tap to toggle the microphone">IDLE</div>
+
+    <div class="flex items-center gap-3 pointer-events-auto">
+      <button id="uploadBtn" class="lg bubble press relative w-12 h-12 rounded-full flex items-center justify-center text-zinc-200" aria-label="Upload document" title="Scan a document">
+        <span class="sheen"></span>
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/>
+        </svg>
+      </button>
+      <button id="keyboardBtn" class="lg bubble press relative w-12 h-12 rounded-full flex items-center justify-center text-zinc-200" aria-label="Keyboard">
+        <span class="sheen"></span>
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="10" x2="6" y2="10"/><line x1="10" y1="10" x2="10" y2="10"/><line x1="14" y1="10" x2="14" y2="10"/><line x1="18" y1="10" x2="18" y2="10"/><line x1="8" y1="14" x2="16" y2="14"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <input id="fileInput" type="file" class="hidden" accept=".pdf,.txt,.csv,.tsv,.md,.json,.docx,.png,.jpg,.jpeg,.webp,.gif,.py,.js,.ts,.html,.log,.xml,.yaml,.yml" />
+
+  <div id="toast" class="lg fixed left-1/2 -translate-x-1/2 bottom-[176px] z-50 rounded-2xl px-4 py-2.5 text-[13px] text-zinc-200 max-w-[86vw] text-center opacity-0 pointer-events-none"></div>
+
+<script>
+"use strict";
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   0.  State
+   ═══════════════════════════════════════════════════════════════════════ */
+
+const API = "";
+const STAGE = { LAUNCH: "launch", TRANSITION: "transition", DOCKED: "docked" };
+
+const state = {
+  status: "IDLE",
+  stage: STAGE.LAUNCH,
+  ttsEnabled: true,
+  cameraOn: false,
+  pendingImage: null,
+  pendingFile: null,
+  lastUser: "", lastAI: "",
+  busy: false,
+  model: "",
+  modelLocked: false,
+  voice: "",
+  voiceLocked: false,
+  expert: "allrounder",
+  experts: [],
+  sessionId: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())).replace(/-/g, ""),
+  burned: 0,
+  audioUnlocked: false
+};
+
+const $ = (id) => document.getElementById(id);
+const thread = $("thread");
+const scroller = $("scroller");
+
+function setStatus(s) {
+  state.status = s;
+  const chip = $("statusChip");
+  chip.textContent = s;
+  chip.classList.remove("text-zinc-400","text-sky-300","text-fuchsia-300","text-amber-200");
+  chip.classList.add(
+    s === "LISTENING..." ? "text-sky-300" :
+    s === "REFLECTING"   ? "text-fuchsia-300" :
+    s === "SPEAKING"     ? "text-amber-200" : "text-zinc-400");
+}
+
+let toastTimer = null;
+function toast(msg, ms = 2600) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.style.opacity = "1";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.opacity = "0"; }, ms);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   1.  Canvas engine — Launch → Morph → Docked
+   ═══════════════════════════════════════════════════════════════════════ */
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Chromatic Siri wave — WebGL fragment shader.
+
+   Ported from the siriWaveCore GLSL reference
+   (github.com/aaaa-zhen/glsl-playground/blob/main/siri-wave.html).
+
+   The technique that matters: this is ONE wave, sampled four times with a
+   phase offset per spectral band (chromatic aberration), and lit by an
+   analytic Lorentzian  intensity / (sqrt(d^2 + soft^2) + thickness).
+   Because the glow is evaluated per pixel from a distance field it is smooth
+   by construction — there are no polygons to show an edge, and no blur pass
+   to fake softness. Audio drives the low/mid/high bands that the original
+   shader synthesised with sine functions.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+const VERT_SRC = "attribute vec2 aPos; void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }";
+
+const FRAG_SRC = [
+"precision highp float;",
+"uniform vec2  iResolution;",
+"uniform float iTime;",
+"uniform float uLow;      // audio energy, low band",
+"uniform float uMid;",
+"uniform float uHigh;",
+"uniform float uResolved; // 0 = unresolved bloom, 1 = fully formed wave",
+"uniform float uDock;     // 0 = centred hero, 1 = docked on the floor",
+"uniform float uScale;    // horizontal spread of the form",
+"uniform vec3  uPal0;     // per-expert spectrum, cross-faded on handover",
+"uniform vec3  uPal1;",
+"uniform vec3  uPal2;",
+"uniform vec3  uPal3;",
+"uniform float uFlash;    // 0..1 gather-to-white during a specialist change",
+"uniform float uAmp;      // amplitude scale: compress on gather, overshoot on release",
+"uniform float uLight;    // 1 = light theme: render as ink on paper",
+"uniform float uIdle;     // 1 = microphone off, wave rests near-flat",
+"const float PI = 3.14159265359;",
+"const float AMPLITUDE  = 0.32;",
+"const float FREQ       = 1.1;",
+"const float ABER_FREQ  = 1.0;",
+"const float SPEED      = 2.4;",
+"const float ABERRATION = 2.6;",
+"const float THICKNESS  = 3.0;",
+"const float INTENSITY  = 2.0;",
+"const float FALLOFF    = 1.7;",
+"const float EDGE_MASK  = 0.4;",
+"const float BAND_FILL  = 30000.0;",
+"const float BAND_THICK = 0.08;",
+"const float SOFTNESS   = 2.5;",
+"const float LOW_AMP    = 6.0;",
+"const float LOW_INT    = 1.5;",
+"const float MID_ABER   = 0.8;",
+"const float MID_ABAMP  = 0.05;",
+"const float MID_SOFT   = 0.4;",
+"const float HIGH_ABER  = 0.5;",
+"const float HIGH_ABAMP = 0.06;",
+"const float UNRES_SCALE= 0.14;",
+"",
+"vec3 spectral4(int s){",
+"    if (s == 0) return uPal0;",
+"    if (s == 1) return uPal1;",
+"    if (s == 2) return uPal2;",
+"    return uPal3;",
+"}",
+"",
+"void main(){",
+"    vec2  R = iResolution.xy;",
+"    float aspect = R.x / R.y;",
+"    vec2  p = (gl_FragCoord.xy + 0.5) * 2.0 / R - 1.0;",
+"    p.x *= aspect;",
+"    float yScreen = p.y;",
+"    // Docking slides the wave down onto the viewport floor.",
+"    p.y += uDock * 1.06;",
+"    p /= max(uScale, 0.1);",
+"",
+"    float t     = iTime;",
+"    float low   = uLow;",
+"    float mid   = uMid;",
+"    float high  = uHigh;",
+"    float res   = clamp(uResolved, 0.0, 1.0);",
+"    float drift = mod(t, 20.0*PI) * SPEED;",
+"",
+"    float xN  = p.x / max(aspect, 1.0);",
+"    float env = cos(PI*0.5 * min(abs(0.9*xN), 1.0));",
+"    env *= env;",
+"",
+"    // Resting state is visibly quieter, so an idle wave is never mistaken",
+"    // for a live one responding to the microphone.",
+"    float A1    = (AMPLITUDE + 0.01*low*LOW_AMP) * uAmp * mix(1.0, 0.34, uIdle);",
+"    float A2    = A1 + mid*MID_ABAMP + high*HIGH_ABAMP;",
+"    // Chromatic spread collapses as the light gathers, so every sample lands",
+"    // on the same curve and the form reads as one white filament at the peak.",
+"    float AB    = (ABERRATION + mid*MID_ABER + high*HIGH_ABER) * res * (1.0 - 0.94*uFlash);",
+"    float th    = mix(0.1, 0.01*THICKNESS, res);",
+"    float inten = mix(0.1, 0.01*(INTENSITY + low*LOW_INT), res) * (1.0 + 3.2*uFlash);",
+"    float soft  = 0.01*res*max(0.0, SOFTNESS + mid*MID_SOFT);",
+"",
+"    float dUnres = max(length(p) - mix(0.14, UNRES_SCALE, res), 0.0);",
+"    float yMain  = A1 * env * res * sin(p.x*FREQ + drift);",
+"",
+"    float bandFillTh = max(BAND_THICK, 1e-4);",
+"    float bandAmt    = 1e-4 * BAND_FILL * inten;",
+"    vec3  num = vec3(0.0), den = vec3(0.0);",
+"    for(int s = 0; s < 4; s++){",
+"        vec3  hue = mix(mix(vec3(1.0), spectral4(s), res), vec3(1.0), uFlash);",
+"        // Normalise by the palette's own sum: the core stays white and the",
+"        // fringes take the palette colours. Dividing by a fixed basis skews",
+"        // hue instead (that basis sums to (2,3,1), which eats green).",
+"        den += hue;",
+"        float ab  = mix(-AB, AB, float(s)/3.0);",
+"        float yL  = A2 * env * res * sin(p.x*ABER_FREQ + drift + ab);",
+"        float d   = mix(dUnres, abs(p.y - yL), res);",
+"        float lor = mix(1.0/(1.0 + (0.02*d)*(0.02*d)), 1.0, res);",
+"        float line = inten / (sqrt(d*d + soft*soft) + th);",
+"        float lo = min(yMain, yL), hi = max(yMain, yL);",
+"        float dBand = max(0.0, max(p.y - hi, lo - p.y));",
+"        float band  = bandAmt / (dBand + bandFillTh);",
+"        num += hue * lor * (line + band);",
+"    }",
+"    // Per-channel division by the palette sum forces a white core and leaves",
+"    // only faint fringes — right for a fully separated RGB spectrum, wrong",
+"    // for a themed one. Blending toward a scalar divisor keeps the hue while",
+"    // retaining some of the bright chromatic-aberration core.",
+"    float dLum = max(0.001, (den.r + den.g + den.b) / 3.0);",
+"    vec3 col = num / mix(den, vec3(dLum), 0.72);",
+"",
+"    float dM    = mix(dUnres, abs(p.y - yMain), res);",
+"    float lorM  = mix(1.0/(1.0 + (0.02*dM)*(0.02*dM)), 1.0, res);",
+"    float boost = (1.0 - res) * (14.0*low + 4.0);",
+"    col += 0.5 * inten * (lorM + boost) / (sqrt(dM*dM + soft*soft) + th);",
+"",
+"    col = pow(max(col, 0.0), vec3(1.5));",
+"    float emT = clamp((abs(yScreen) - 1.0) / (-max(EDGE_MASK, 1e-4)), 0.0, 1.0);",
+"    float em  = emT*emT*(3.0 - 2.0*emT);",
+"    float gauss = exp(-pow(xN*FALLOFF, 2.0));",
+"    col *= mix(1.0, em*gauss, res);",
+"    col *= res;",
+"    if (uLight > 0.5) {",
+"        // Emissive light cannot show on white, so invert the model: take the",
+"        // wave's luminance as coverage and lay its hue down as pigment.",
+"        float a  = clamp(length(col) * 0.62, 0.0, 1.0);",
+"        float mx = max(max(col.r, col.g), col.b);",
+"        vec3  ink = mx > 0.001 ? (col / mx) * 0.72 : vec3(0.0);",
+"        gl_FragColor = vec4(mix(vec3(0.95, 0.955, 0.97), ink, a), 1.0);",
+"    } else {",
+"        gl_FragColor = vec4(col, 1.0);",
+"    }",
+"}"
+].join("\n");
+
+const Viz = (() => {
+  const canvas = $("viz");
+  let gl = null, prog = null, uni = {}, ok = false;
+  let W = 0, H = 0, dpr = 1;
+
+  const TRANS_MS = 1500;   // hero -> docked
+  const INTRO_MS = 2600;   // unresolved -> resolved
+
+  let start = performance.now();
+  let transStart = 0, morph = 0, intro = 0;
+  let low = 0.25, mid = 0.2, high = 0.15;
+
+  // Spectrum handover: the old palette melts into the new one while a surge
+  // of amplitude and chromatic spread rolls through the wave.
+  /* Specialist handover.
+
+     A straight cross-fade between two palettes passes through muddy
+     in-between hues. Instead the wave gathers into a single white-hot
+     filament — chromatic spread collapsing to zero, intensity climbing — the
+     palette is swapped at peak brightness where the eye cannot resolve
+     colour, and the new spectrum blooms back out with a slight overshoot. */
+  const SPECTRAL = [[1,0,0],[1,1,0],[0,1,0],[0,0,1]];
+  let palCur = SPECTRAL.map((c) => c.slice());
+  let palNext = null;
+  let flashT0 = 0, flashing = false;
+  const FLASH_MS = 1250;
+  const GATHER = 0.26;      // light gathers
+  const HOLD   = 0.34;      // held white — the swap happens in here
+  let flashAmt = 0, ampScale = 1;
+  let lightMode = false, idleMix = 1;
+
+  function parsePalette(list) {
+    if (!Array.isArray(list) || list.length < 4) return null;
+    return list.slice(0, 4).map((rgb) => {
+      const p = String(rgb).split(",").map((n) => parseFloat(n.trim()) / 255);
+      return [p[0] || 0, p[1] || 0, p[2] || 0];
+    });
+  }
+
+  function setPalette(list, instant) {
+    const next = parsePalette(list);
+    if (!next) return;
+    if (instant) { palCur = next; palNext = null; flashing = false; flashAmt = 0; ampScale = 1; return; }
+    palNext = next;
+    flashT0 = performance.now();
+    flashing = true;
+  }
+
+  const easeOutCubic2 = (x) => 1 - Math.pow(1 - x, 3);
+  function easeOutBack(x) {
+    const c1 = 1.70158, c3 = c1 + 1;
+    return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+  }
+
+  function stepFlash(now) {
+    if (!flashing) { flashAmt = 0; ampScale = 1; return; }
+    const k = Math.min(1, (now - flashT0) / FLASH_MS);
+    if (k < GATHER) {
+      const u = k / GATHER;
+      const e = u * u;                       // accelerate into the flash
+      flashAmt = e;
+      ampScale = 1 - 0.58 * e;               // draw the wave inward
+    } else if (k < HOLD) {
+      flashAmt = 1;
+      ampScale = 0.42;
+      if (palNext) { palCur = palNext; palNext = null; }   // swapped unseen
+    } else {
+      // Catch-up: if frames skipped the hold window (backgrounded tab, GPU
+      // stall) the swap would otherwise be lost and the colour never change.
+      if (palNext) { palCur = palNext; palNext = null; }
+      const u = (k - HOLD) / (1 - HOLD);
+      flashAmt = 1 - easeOutCubic2(u);
+      ampScale = 0.42 + 0.58 * easeOutBack(u);             // bloom with overshoot
+    }
+    if (k >= 1) {
+      if (palNext) { palCur = palNext; palNext = null; }
+      flashing = false; flashAmt = 0; ampScale = 1;
+    }
+  }
+
+  function compile(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      console.error("[viz] shader:", gl.getShaderInfoLog(sh));
+      return null;
+    }
+    return sh;
+  }
+
+  function init() {
+    try {
+      gl = canvas.getContext("webgl", { alpha: false, antialias: false,
+                                        premultipliedAlpha: false, powerPreference: "high-performance" })
+        || canvas.getContext("experimental-webgl", { alpha: false });
+    } catch (_) { gl = null; }
+    if (!gl) return false;
+
+    const vs = compile(gl.VERTEX_SHADER, VERT_SRC);
+    const fs = compile(gl.FRAGMENT_SHADER, FRAG_SRC);
+    if (!vs || !fs) return false;
+
+    prog = gl.createProgram();
+    gl.attachShader(prog, vs); gl.attachShader(prog, fs);
+    gl.bindAttribLocation(prog, 0, "aPos");
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      console.error("[viz] link:", gl.getProgramInfoLog(prog));
+      return false;
+    }
+    gl.useProgram(prog);
+
+    // One full-screen quad.
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    ["iResolution","iTime","uLow","uMid","uHigh","uResolved","uDock","uScale",
+     "uPal0","uPal1","uPal2","uPal3","uFlash","uAmp","uLight","uIdle"]
+      .forEach((n) => { uni[n] = gl.getUniformLocation(prog, n); });
+
+    canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); ok = false; });
+    canvas.addEventListener("webglcontextrestored", () => { ok = init(); });
+    return true;
+  }
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = canvas.clientWidth; H = canvas.clientHeight;
+    canvas.width = Math.max(1, Math.floor(W * dpr));
+    canvas.height = Math.max(1, Math.floor(H * dpr));
+    if (gl) gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+
+  const easeOutQuart = (x) => 1 - Math.pow(1 - x, 4);
+  const lerp = (a, b, k) => a + (b - a) * k;
+
+  function ignite() {
+    if (state.stage !== STAGE.LAUNCH) return;
+    state.stage = STAGE.TRANSITION;
+    transStart = performance.now();
+    document.body.classList.remove("stage-launch");
+    document.body.classList.add("stage-live");
+  }
+
+  function recentre() {
+    state.stage = STAGE.LAUNCH;
+    morph = 0;
+    start = performance.now();          // replay the resolve animation
+    document.body.classList.remove("stage-live");
+    document.body.classList.add("stage-launch");
+  }
+
+  function paint(now) {
+    if (!ok) return;
+    const secs = (now - start) / 1000;
+
+    /* The original shader synthesised low/mid/high with sine functions; real
+       spectrum energy is substituted so the wave answers the microphone. */
+    const bands = Audio.bands();
+    if (bands) {
+      low  += (bands[0] - low)  * 0.16;
+      mid  += (bands[1] - mid)  * 0.18;
+      high += (bands[2] - high) * 0.20;
+    } else {
+      const t = now / 1000;
+      low  = 0.45 + 0.45 * Math.sin(t * 0.8)  * Math.sin(t * 0.37 + 1.0);
+      mid  = 0.40 + 0.40 * Math.sin(t * 1.7 + 2.0) * Math.sin(t * 0.53);
+      high = 0.30 + 0.30 * Math.sin(t * 2.9 + 4.0) * Math.sin(t * 0.71 + 2.0);
+    }
+
+    intro = Math.min(1, (now - start) / INTRO_MS);
+    if (state.stage === STAGE.TRANSITION) {
+      const k = Math.min(1, (now - transStart) / TRANS_MS);
+      morph = easeOutQuart(k);
+      if (k >= 1) state.stage = STAGE.DOCKED;
+    } else morph = state.stage === STAGE.DOCKED ? 1 : 0;
+
+    gl.useProgram(prog);
+    gl.uniform2f(uni.iResolution, canvas.width, canvas.height);
+    gl.uniform1f(uni.iTime, secs);
+    gl.uniform1f(uni.uLow,  Math.max(0, Math.min(1, low)));
+    gl.uniform1f(uni.uMid,  Math.max(0, Math.min(1, mid)));
+    gl.uniform1f(uni.uHigh, Math.max(0, Math.min(1, high)));
+    gl.uniform1f(uni.uResolved, intro);
+    gl.uniform1f(uni.uDock, morph);
+    // Docked, the form spreads wider so it spans the floor of the viewport.
+    gl.uniform1f(uni.uScale, lerp(0.60, 1.30, morph));
+
+    stepFlash(now);
+    gl.uniform3f(uni.uPal0, palCur[0][0], palCur[0][1], palCur[0][2]);
+    gl.uniform3f(uni.uPal1, palCur[1][0], palCur[1][1], palCur[1][2]);
+    gl.uniform3f(uni.uPal2, palCur[2][0], palCur[2][1], palCur[2][2]);
+    gl.uniform3f(uni.uPal3, palCur[3][0], palCur[3][1], palCur[3][2]);
+    gl.uniform1f(uni.uFlash, flashAmt);
+    gl.uniform1f(uni.uAmp, ampScale);
+    gl.uniform1f(uni.uLight, lightMode ? 1 : 0);
+    idleMix += ((Audio.isMicActive() ? 0 : 1) - idleMix) * 0.06;
+    gl.uniform1f(uni.uIdle, idleMix);
+
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  let faults = 0;
+  function frame(now) {
+    try { paint(now); }
+    catch (err) { if (faults++ < 3) console.error("[viz]", err); }
+    requestAnimationFrame(frame);
+  }
+
+  function boot() {
+    ok = init();
+    if (!ok) {
+      console.error("[viz] WebGL unavailable");
+      canvas.style.background = "#000";
+      return;
+    }
+    resize();
+    window.addEventListener("resize", resize);
+    window.addEventListener("orientationchange", () => setTimeout(resize, 220));
+    start = performance.now();
+    requestAnimationFrame(frame);
+  }
+
+  return {
+    start: boot, resize, ignite, recentre, setPalette,
+    setLight: (on) => { lightMode = !!on; },
+    render: (now) => { try { paint(now || performance.now()); } catch (e) { console.error("[viz]", e); } },
+    probe: () => ({ W, H, webgl: ok, intro, morph, stage: state.stage,
+                    low, mid, high, flash: flashAmt, amp: ampScale,
+                    flashing, light: lightMode, idle: idleMix, palette: palCur })
+  };
+})();
+
+function ignite() { Viz.ignite(); }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   2.  Web Audio
+   ═══════════════════════════════════════════════════════════════════════ */
+
+const Audio_ = (() => {
+  let actx = null, analyser = null, micSource = null, data = null, stream = null;
+  let micActive = false;
+
+  async function ensureContext() {
+    if (!actx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      actx = new AC();
+      analyser = actx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = .72;
+      data = new Uint8Array(analyser.frequencyBinCount);
+    }
+    if (actx.state === "suspended") { try { await actx.resume(); } catch (_) {} }
+    return actx;
+  }
+
+  async function startMic() {
+    if (micActive) return true;
+    const c = await ensureContext();
+    if (!c || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (err) { return false; }
+    micSource = c.createMediaStreamSource(stream);
+    micSource.connect(analyser);          // analyser only — never routed to output
+    micActive = true;
+    return true;
+  }
+
+  function stopMic() {
+    if (stream) stream.getTracks().forEach((tr) => tr.stop());
+    stream = null; micSource = null; micActive = false;
+  }
+
+  function attachElement(el) {
+    if (!actx || !analyser || el._wired) return;
+    if (actx.state !== "running") return;   // a suspended graph would mute it
+    try {
+      const src = actx.createMediaElementSource(el);
+      src.connect(analyser); src.connect(actx.destination);
+      el._wired = true;
+    } catch (_) { /* already wired, or unsupported */ }
+  }
+
+  /** Low / mid / high band energy for the shader, or null when idle. */
+  function bands() {
+    if (!analyser || !data) return null;
+    analyser.getByteFrequencyData(data);
+    const n = data.length;
+    const cut1 = Math.floor(n * 0.12), cut2 = Math.floor(n * 0.42);
+    let a = 0, b = 0, c = 0;
+    for (let i = 0; i < cut1; i++) a += data[i];
+    for (let i = cut1; i < cut2; i++) b += data[i];
+    for (let i = cut2; i < n; i++) c += data[i];
+    a /= (cut1 * 255) || 1;
+    b /= ((cut2 - cut1) * 255) || 1;
+    c /= ((n - cut2) * 255) || 1;
+    // Nothing audible and no live mic: let the shader run its own idle motion.
+    if (Math.max(a, b, c) < 0.02 && !micActive) return null;
+    return [Math.min(1, a * 2.2), Math.min(1, b * 3.0), Math.min(1, c * 3.6)];
+  }
+
+  function energy() {
+    if (!analyser || !data) return -1;
+    analyser.getByteFrequencyData(data);
+    let sum = 0, peak = 0;
+    for (let i = 0; i < data.length; i++) { sum += data[i]; if (data[i] > peak) peak = data[i]; }
+    const avg = sum / data.length / 255, pk = peak / 255;
+    const v = Math.pow(Math.min(1, avg * 2.6 + pk * .45), .85);
+    if (v < .05 && !micActive) return -1;      // silence with no mic: breathe
+    return Math.max(.06, Math.min(1, v));
+  }
+
+  return { ensureContext, startMic, stopMic, attachElement, energy, bands, isMicActive: () => micActive };
+})();
+const Audio = Audio_;
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   3.  Telemetry HUD
+   ═══════════════════════════════════════════════════════════════════════ */
+
+const Telemetry = (() => {
+
+  /* Counts `from` up to `to`, calling render() each frame. rAF is starved in a
+     backgrounded or non-rendering tab, so a timer guarantees the final value
+     lands regardless — otherwise the readout freezes on its first frame. */
+  function animate(from, to, dur, render) {
+    render(from);
+    if (document.hidden) { render(to); return; }
+    let settled = false;
+    const finish = () => { if (!settled) { settled = true; render(to); } };
+    const guard = setTimeout(finish, dur + 150);
+    const t0 = performance.now();
+    (function step(now) {
+      if (settled) return;
+      const k = Math.min(1, (now - t0) / dur);
+      const e = 1 - Math.pow(1 - k, 3);
+      if (k < 1) { render(Math.round(from + (to - from) * e)); requestAnimationFrame(step); }
+      else { clearTimeout(guard); finish(); }
+    })(performance.now());
+  }
+
+  function odometer(el, to, prefix) {
+    const from = Number(el.dataset.v || 0);
+    el.dataset.v = String(to);
+    animate(from, to, 650, (v) => { el.textContent = prefix + v.toLocaleString(); });
+  }
+
+  function tokens(prompt, completion, burned) {
+    const el = $("mTokens");
+    const from = Number(el.dataset.v || 0);
+    el.dataset.v = String(burned);
+    animate(from, burned, 650, (b) => {
+      el.textContent = "P " + prompt.toLocaleString() + " · C " + completion.toLocaleString() +
+                       " · Σ " + b.toLocaleString();
+    });
+  }
+
+  function latency(ms) {
+    const el = $("mLatency");
+    el.textContent = "● " + ms + "ms";
+    // Emerald under 800ms, amber past 2s, blended between.
+    const k = Math.max(0, Math.min(1, (ms - 800) / 1400));
+    const r = Math.round(52 + (251 - 52) * k);
+    const g = Math.round(211 + (191 - 211) * k);
+    const b = Math.round(153 + (36 - 153) * k);
+    el.style.color = "rgb(" + r + "," + g + "," + b + ")";
+    el.style.borderColor = "rgba(" + r + "," + g + "," + b + ",0.35)";
+  }
+
+  /* Requests observed in the trailing 60s — the live traffic figure. */
+  const hits = [];
+  function traffic() {
+    const now = Date.now();
+    hits.push(now);
+    while (hits.length && now - hits[0] > 60000) hits.shift();
+    const rpm = hits.length;
+    const el = $("mTraffic");
+    const bars = Math.max(1, Math.min(5, Math.ceil(rpm / 2)));
+    el.textContent = "\u25A7".repeat(bars) + " " + rpm + " rpm";
+    el.style.color = rpm >= 9 ? "#fb7185" : rpm >= 5 ? "#fbbf24" : "#a1a1aa";
+  }
+
+  function quota(q) {
+    if (!q || !q.requests_limit) return;
+    const mq = $("mQuota");
+    if (mq) {
+      mq.textContent = q.requests_remaining + "/" + q.requests_limit + " left";
+      mq.style.color = q.requests_remaining <= 2 ? "#fb7185"
+                     : q.requests_remaining <= 6 ? "#fbbf24" : "#a1a1aa";
+    }
+    const arc2 = $("quotaArc2"), txt2 = $("quotaTxt2"), bub = $("quotaBubble");
+    if (arc2 && txt2) {
+      const C2 = 2 * Math.PI * 13;
+      const avail2 = Math.max(0, Math.min(1, q.requests_remaining / q.requests_limit));
+      arc2.style.transition = "stroke-dashoffset 700ms cubic-bezier(.22,1,.36,1), stroke 400ms ease";
+      arc2.setAttribute("stroke-dasharray", C2.toFixed(1));
+      arc2.setAttribute("stroke-dashoffset", (C2 * (1 - avail2)).toFixed(2));
+      arc2.setAttribute("stroke", q.exhausted ? "#fb7185"
+                                : avail2 > .5 ? "#34d399" : avail2 > .2 ? "#fbbf24" : "#fb7185");
+      txt2.textContent = q.exhausted ? "0" : String(q.requests_remaining);
+      if (bub) bub.title = q.exhausted
+        ? "Daily quota used up for " + (q.model || "this model") + " — switching automatically"
+        : q.requests_remaining + " of " + q.requests_limit + " requests left today on " + (q.model || "");
+    }
+  }
+
+  return { tokens, latency, quota, odometer, traffic };
+})();
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   4.  Conversation rendering
+   ═══════════════════════════════════════════════════════════════════════ */
+
+function scrollDown() {
+  requestAnimationFrame(() => { scroller.scrollTop = scroller.scrollHeight; });
+}
+
+let liveBubble = null;
+
+function renderUser(text, live) {
+  const wrap = document.createElement("div");
+  wrap.className = "flex justify-end msg-in";
+  const b = document.createElement("div");
+  b.className = "lg-tint user-bubble";
+  b.textContent = text;
+  if (live) b.style.opacity = ".62";
+  wrap.appendChild(b);
+  thread.appendChild(wrap);
+  scrollDown();
+  return { wrap, bubble: b };
+}
+
+function renderThinking() {
+  const wrap = document.createElement("div");
+  wrap.className = "flex justify-start msg-in";
+  wrap.innerHTML = '<div class="dot-typing pt-1"><span></span><span></span><span></span></div>';
+  thread.appendChild(wrap);
+  scrollDown();
+  return wrap;
+}
+
+const ICON_UP = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 22V11l5-9a2.5 2.5 0 0 1 2.4 3.2L13.5 9H19a2.5 2.5 0 0 1 2.4 3.2l-2 7A3 3 0 0 1 16.5 22z"/><path d="M7 11H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/></svg>';
+const ICON_DOWN = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2v11l-5 9a2.5 2.5 0 0 1-2.4-3.2L10.5 15H5a2.5 2.5 0 0 1-2.4-3.2l2-7A3 3 0 0 1 7.5 2z"/><path d="M17 13h3a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1h-3"/></svg>';
+
+/** Attach the reaction row and correction editor to an existing message. */
+function decorateAI(wrap, text, userMsg, meta) {
+  const row = document.createElement("div");
+  row.className = "flex items-center gap-4 flex-wrap";
+
+  const up = document.createElement("button");
+  up.className = "react-btn"; up.innerHTML = ICON_UP; up.title = "Good response";
+  const down = document.createElement("button");
+  down.className = "react-btn"; down.innerHTML = ICON_DOWN; down.title = "Teach a correction";
+  row.appendChild(up); row.appendChild(down);
+
+  // Citations. A grounded claim the reader cannot check is not much better
+  // than an ungrounded one, so every source the answer used is linked.
+  if (meta && meta.sources && meta.sources.length) {
+    const cites = document.createElement("div");
+    cites.className = "cite-row";
+    const lead = document.createElement("span");
+    lead.className = "cite-lead";
+    lead.textContent = "Sources";
+    cites.appendChild(lead);
+    meta.sources.forEach((src) => {
+      const a = document.createElement("a");
+      a.className = "cite press";
+      a.href = src.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.title = (src.title || src.url) + "  \u00b7  " + (src.via || "");
+      let host = src.url;
+      try { host = new URL(src.url).hostname.replace(/^www\./, ""); } catch (_) {}
+      a.innerHTML = "<b>" + src.n + "</b>" + host;
+      cites.appendChild(a);
+    });
+    wrap.appendChild(cites);
+  }
+
+  if (meta && meta.grounded) {
+    const g = document.createElement("span");
+    g.className = "metric";
+    g.textContent = meta.document ? "GROUNDED · " + meta.document.kind.toUpperCase()
+                                  : "GROUNDED · CAMERA";
+    row.appendChild(g);
+  }
+
+  const corr = document.createElement("form");
+  corr.className = "lg hidden w-full flex items-center gap-2 pl-4 pr-1.5 py-1.5";
+  corr.style.borderRadius = "var(--r-outer)";
+  corr.innerHTML =
+    '<input type="text" placeholder="What should I have done instead?" ' +
+    'class="flex-1 bg-transparent outline-none text-[14px] text-zinc-100 placeholder:text-zinc-600 py-1.5" />' +
+    '<button type="submit" class="press text-[12px] font-semibold text-zinc-200 px-3 py-2 bg-white/10" ' +
+    'style="border-radius: var(--r-inner);">Teach</button>';
+
+  up.addEventListener("click", () => {
+    up.classList.toggle("up-active"); down.classList.remove("down-active");
+    corr.classList.add("hidden");
+  });
+  down.addEventListener("click", () => {
+    down.classList.toggle("down-active"); up.classList.remove("up-active");
+    corr.classList.toggle("hidden", !down.classList.contains("down-active"));
+    if (!corr.classList.contains("hidden")) { corr.querySelector("input").focus(); scrollDown(); }
+  });
+  corr.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = corr.querySelector("input");
+    const correction = input.value.trim();
+    if (!correction) return;
+    input.value = ""; corr.classList.add("hidden");
+    await sendFeedback(userMsg, text, correction);
+  });
+
+  wrap.appendChild(row);
+  wrap.appendChild(corr);
+  scrollDown();
+}
+
+function renderAI(text, userMsg, meta) {
+  const wrap = document.createElement("div");
+  wrap.className = "flex flex-col items-start gap-3 msg-in";
+  const p = document.createElement("div");
+  p.className = "ai-text whitespace-pre-wrap";
+  p.textContent = text;
+  wrap.appendChild(p);
+  thread.appendChild(wrap);
+  decorateAI(wrap, text, userMsg, meta);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   5.  Document vessel
+   ═══════════════════════════════════════════════════════════════════════ */
+
+const Vessel = (() => {
+  const el = $("vessel");
+
+  function show(name, meta) {
+    $("vesselName").textContent = name;
+    $("vesselMeta").textContent = meta || "SCANNING…";
+    el.classList.add("on");
+  }
+  function update(meta) { $("vesselMeta").textContent = meta; }
+  function hide() { el.classList.remove("on"); }
+
+  return { show, update, hide };
+})();
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   6.  Backend calls
+   ═══════════════════════════════════════════════════════════════════════ */
+
+function applyTelemetry(p) {
+  if (typeof p.latency_ms === "number") Telemetry.latency(p.latency_ms);
+  if (typeof p.total_tokens === "number") {
+    state.burned += p.total_tokens;
+    Telemetry.tokens(p.prompt_tokens || 0, p.output_tokens || 0, state.burned);
+  }
+  if (p.quota) Telemetry.quota(p.quota);
+  if (p.model && p.model !== state.model) {
+    state.model = p.model;
+    const cap = $("modelCap"); if (cap) cap.textContent = p.model_label || p.model;
+  }
+  Telemetry.traffic();
+  if (p.session_id) state.sessionId = p.session_id;
+}
+
+async function sendMessage(text) {
+  const clean = (text || "").trim();
+  const image = state.pendingImage;
+  const file = state.pendingFile;
+  if (!clean && !image && !file) return;
+  if (state.busy) return;
+
+  ignite();
+  state.busy = true;
+  state.pendingImage = null;
+  state.pendingFile = null;
+  state.lastUser = clean || (file ? file.name : "[camera frame]");
+
+  const label = clean || (file ? "📄 " + file.name : "📷 camera frame");
+  if (liveBubble) {
+    liveBubble.bubble.style.opacity = "1";
+    liveBubble.bubble.textContent = label;
+    liveBubble = null;
+  } else renderUser(label, false);
+
+  Speech.pause();
+  setStatus("REFLECTING");
+  const thinking = renderThinking();
+  const t0 = performance.now();
+
+  try {
+    // Text/camera turns stream, so the voice can start on the first sentence
+    // while the model is still writing. Uploads use the buffered endpoint.
+    if (!file) {
+      const okStream = await streamTurn(clean, image, thinking);
+      if (okStream) return;
+    }
+
+    let res;
+    if (file) {
+      const fd = new FormData();
+      fd.append("text", clean);
+      if (state.modelLocked) fd.append("model", state.model);
+      fd.append("expert", state.expert);
+      fd.append("auto_route", prefs.autoRoute ? "1" : "0");
+      fd.append("session_id", state.sessionId);
+      if (image) fd.append("image_base64", image);
+      fd.append("file", file, file.name);
+      res = await fetch(API + "/api/chat", { method: "POST", body: fd });
+    } else {
+      res = await fetch(API + "/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: clean, image_base64: image,
+          model: state.modelLocked ? state.model : undefined,
+          session_id: state.sessionId, expert: state.expert,
+          auto_route: prefs.autoRoute
+        })
+      });
+    }
+
+    const payload = await res.json().catch(() => ({}));
+    thinking.remove();
+    Vessel.hide();
+
+    if (!res.ok) {
+      renderAI("⚠️ " + (payload.detail || "Request failed (" + res.status + ")"), state.lastUser, null);
+      // A dead model prunes itself server-side; refresh the selector.
+      if (res.status === 502 && /unavailable|retired|Pick another/i.test(payload.detail || "")) loadModels();
+      setStatus("IDLE"); state.busy = false; Speech.resume();
+      return;
+    }
+
+    applyTelemetry(payload);
+    if (payload.model && payload.model !== state.model) {
+      state.model = payload.model;      // routed around a busy model, silently
+      const cap = $("modelCap"); if (cap) cap.textContent = payload.model_label || payload.model;
+    }
+    if (payload.expert && payload.expert !== state.expert) {
+      applyExpert(payload.expert, { silent: true });
+      if (payload.handoff) renderHandoff(payload.handoff);
+    }
+    // Round-trip network latency, which is what the radar is specified to show.
+    Telemetry.latency(Math.round(performance.now() - t0));
+
+    state.lastAI = payload.reply || "";
+    renderAI(state.lastAI, state.lastUser, { grounded: payload.grounded,
+                                             document: payload.document,
+                                             sources: payload.sources });
+    state.busy = false;
+    loadSessions();
+    speak(state.lastAI);
+  } catch (err) {
+    thinking.remove(); Vessel.hide();
+    renderAI("⚠️ Could not reach the server. Is uvicorn running on port 8000?", state.lastUser, null);
+    setStatus("IDLE"); state.busy = false; Speech.resume();
+  }
+}
+
+/** Streamed turn: renders text as it arrives and speaks each sentence the
+    moment it completes, so synthesis overlaps generation instead of following
+    it. Returns false if streaming is unavailable, so the caller can fall back. */
+async function streamTurn(text, image, thinking) {
+  let res;
+  try {
+    res = await fetch(API + "/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, image_base64: image,
+                             model: state.modelLocked ? state.model : undefined,
+                             session_id: state.sessionId, expert: state.expert,
+                             auto_route: prefs.autoRoute })
+    });
+  } catch (_) { return false; }
+  if (!res.ok || !res.body) return false;
+
+  thinking.remove();
+
+  const wrap = document.createElement("div");
+  wrap.className = "flex flex-col items-start gap-3 msg-in";
+  const para = document.createElement("div");
+  para.className = "ai-text whitespace-pre-wrap";
+  wrap.appendChild(para);
+  thread.appendChild(wrap);
+  scrollDown();
+
+  const speaking = state.ttsEnabled;
+  const finished = speaking ? VoiceQueue.open() : Promise.resolve();
+  if (speaking) { Speech.pause(); setStatus("SPEAKING"); }
+
+  let full = "", spokenUpTo = 0, payload = null, failed = null;
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+
+  // Emit any complete sentence that has arrived but not yet been queued.
+  /* The opening chunk is cut as early as it can still sound natural — at the
+     first clause break, or after ~24 characters on a word boundary. Synthesis
+     costs the same 1-2s whatever the length, so starting it sooner is the only
+     thing that moves the moment speech begins. Later chunks wait for full
+     sentences, which reads better once the voice is already running. */
+  function flushSpeech(final) {
+    if (!speaking) return;
+    const pending = full.slice(spokenUpTo);
+    if (!pending.trim()) return;
+
+    const opening = spokenUpTo === 0;
+    let cut = null;
+
+    const sentence = pending.match(/^[\s\S]*?[.!?…]+["')\]]*(\s|$)/);
+    if (sentence) cut = sentence[0];
+
+    if (!cut && opening) {
+      const clause = pending.match(/^[\s\S]{12,}?[,;:—–]\s/);
+      if (clause) cut = clause[0];
+      else if (pending.length >= 24) {
+        const sp = pending.lastIndexOf(" ");
+        if (sp >= 18) cut = pending.slice(0, sp + 1);
+      }
+    }
+
+    if (cut) {
+      VoiceQueue.push(cut);
+      spokenUpTo += cut.length;
+      flushSpeech(final);
+    } else if (final) {
+      VoiceQueue.push(pending);
+      spokenUpTo = full.length;
+    }
+  }
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const frames = buf.split("\n\n");
+    buf = frames.pop();
+    for (const f of frames) {
+      const ev = (f.match(/^event: (.+)$/m) || [])[1];
+      const dm = f.match(/^data: ([\s\S]+)$/m);
+      if (!ev || !dm) continue;
+      let d; try { d = JSON.parse(dm[1]); } catch (_) { continue; }
+      if (ev === "start") {
+        if (d.expert && d.expert !== state.expert) {
+          applyExpert(d.expert, { silent: true });
+          if (d.handoff) renderHandoff(d.handoff);
+        }
+      } else if (ev === "delta") {
+        full += d.t;
+        // The server sanitises the authoritative reply, but tokens arrive raw;
+        // without this the transcript flashes literal ** and 1. until 'done'
+        // replaces it. Display only — the server's text still wins at the end.
+        para.textContent = full
+          .replace(/^[ \t]*(?:[-*+\u2022]|\d{1,2}[.)])[ \t]+/gm, "")
+          .replace(/^[ \t]*#{1,6}[ \t]*/gm, "")
+          .replace(/\*\*|\*|`/g, "");
+        scrollDown();
+        flushSpeech(false);
+      } else if (ev === "done") {
+        payload = d;
+      } else if (ev === "error") {
+        failed = d.detail || "Request failed.";
+      }
+    }
+  }
+
+  if (failed) {
+    if (speaking) VoiceQueue.reset();
+    para.textContent = "⚠️ " + failed;
+    if (/unavailable|Pick another/i.test(failed)) loadModels();
+    setStatus("IDLE"); state.busy = false; Speech.resume();
+    return true;
+  }
+
+  flushSpeech(true);
+  if (speaking) VoiceQueue.close();
+
+  state.lastAI = (payload && payload.reply) || full;
+  para.textContent = state.lastAI;
+  decorateAI(wrap, state.lastAI, state.lastUser,
+             payload ? { grounded: payload.grounded, document: payload.document,
+                         sources: payload.sources } : null);
+  if (payload) applyTelemetry(payload);
+  state.busy = false;
+  loadSessions();
+
+  await finished;
+  if (speaking) afterSpeaking(); else { setStatus("IDLE"); Speech.resume(); }
+  return true;
+}
+
+async function sendFeedback(lastUser, lastAI, correction) {
+  setStatus("REFLECTING");
+  try {
+    const res = await fetch(API + "/api/feedback", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ last_user_message: lastUser, last_ai_response: lastAI,
+                             user_correction: correction, expert: state.expert })
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) toast("⚠️ " + (payload.detail || "Could not learn that."));
+    else { toast("Learned: " + payload.new_rule, 5200); await loadRules(); }
+  } catch (_) { toast("⚠️ Could not reach the server."); }
+  setStatus("IDLE");
+}
+
+async function loadRules() {
+  try {
+    const res = await fetch(API + "/api/rules?expert=" + encodeURIComponent(state.expert));
+    if (!res.ok) return;
+    const rules = await res.json();
+    const list = $("rulesList");
+    list.innerHTML = "";
+    if (!rules.length) {
+      const li = document.createElement("li");
+      li.className = "text-zinc-600 px-3 py-3";
+      li.textContent = "Nothing learned yet. Use 👎 on a reply to teach a permanent rule.";
+      list.appendChild(li);
+      return;
+    }
+    rules.forEach((r) => {
+      const li = document.createElement("li");
+      li.className = "flex items-start gap-3 bg-white/5 px-3 py-2.5";
+      li.style.borderRadius = "var(--r-inner)";
+
+      // Confidence as a vertical meter: the rulebook is weighted, not a flat list.
+      const conf = typeof r.confidence === "number" ? r.confidence : 0.55;
+      const pct = Math.round(conf * 100);
+      const bar = document.createElement("div");
+      bar.style.cssText =
+        "width:3px;flex:none;border-radius:999px;align-self:stretch;min-height:30px;" +
+        "background:linear-gradient(to top," +
+        (conf > .66 ? "#34d399" : conf > .33 ? "#fbbf24" : "#fb7185") +
+        " " + pct + "%, rgba(255,255,255,.12) " + pct + "%);";
+
+      const body = document.createElement("div");
+      body.className = "flex-1 min-w-0";
+      const txt = document.createElement("div");
+      txt.className = "leading-relaxed";
+      txt.textContent = r.rule_text;
+      const meta = document.createElement("div");
+      meta.className = "text-[10px] text-zinc-600 mt-1";
+      meta.textContent = pct + "% · applied " + (r.uses || 0) + "\u00d7 · +" +
+        (r.hits || 0) + "/\u2212" + (r.misses || 0) +
+        (r.source === "consolidated" ? " · learned automatically" : " · taught");
+      body.appendChild(txt); body.appendChild(meta);
+
+      const del = document.createElement("button");
+      del.className = "press text-zinc-600 hover:text-rose-400 shrink-0 mt-0.5";
+      del.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>';
+      del.addEventListener("click", async () => {
+        await fetch(API + "/api/rules/" + r.id, { method: "DELETE" });
+        loadRules();
+      });
+
+      li.appendChild(bar); li.appendChild(body); li.appendChild(del);
+      list.appendChild(li);
+    });
+
+    // Evidence banked but not yet reviewed.
+    try {
+      const ls = await (await fetch(API + "/api/learning?expert=" +
+                        encodeURIComponent(state.expert))).json();
+      const pending = (ls.pending_signals || {})[state.expert] || 0;
+      const note = document.createElement("li");
+      note.className = "text-[11px] text-zinc-600 px-3 pt-2";
+      note.textContent = pending
+        ? pending + " observation" + (pending === 1 ? "" : "s") +
+          " banked · reviewed automatically at " + ls.consolidate_after
+        : "Watching for corrections \u2014 nothing to do.";
+      list.appendChild(note);
+    } catch (_) { /* offline is fine */ }
+  } catch (_) { /* offline is fine */ }
+}
+
+/* Reusable glass dropdown: renders items, tracks selection, closes on outside
+   click or Escape. Used for both the model and the voice pickers. */
+function buildDrop(rootId, menuId, capId, items, current, onPick) {
+  const root = $(rootId), menu = $(menuId), cap = $(capId);
+  if (!root || !menu || !cap) return;      // control not present in this layout
+  menu.innerHTML = "";
+  items.forEach((it) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "gdrop-item" + (it.id === current ? " sel" : "");
+    b.innerHTML =
+      '<svg class="tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>' +
+      '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">' + it.label + "</span>" +
+      (it.note ? '<span class="note">' + it.note + "</span>" : "");
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      [...menu.children].forEach((c) => c.classList.remove("sel"));
+      b.classList.add("sel");
+      cap.textContent = it.label;
+      root.classList.remove("open");
+      onPick(it);
+    });
+    menu.appendChild(b);
+  });
+  const sel = items.find((it) => it.id === current);
+  cap.textContent = sel ? sel.label : (items[0] ? items[0].label : "—");
+
+  if (!root.dataset.wired) {
+    root.dataset.wired = "1";
+    root.querySelector(".gdrop-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const wasOpen = root.classList.contains("open");
+      document.querySelectorAll(".gdrop.open").forEach((d) => d.classList.remove("open"));
+      root.classList.toggle("open", !wasOpen);
+    });
+  }
+}
+
+document.addEventListener("click", () =>
+  document.querySelectorAll(".gdrop.open").forEach((d) => d.classList.remove("open")));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") document.querySelectorAll(".gdrop.open").forEach((d) => d.classList.remove("open"));
+});
+
+async function loadModels() {
+  try {
+    const res = await fetch(API + "/api/models");
+    if (!res.ok) throw new Error("models");
+    const data = await res.json();
+    if (!data.models.length) throw new Error("empty");
+    // Unless the user has chosen explicitly, always sit on the fastest model.
+    if (!state.modelLocked || !data.models.some((m) => m.id === state.model)) {
+      state.model = data.models.some((m) => m.id === data.default)
+        ? data.default : data.models[0].id;
+    }
+    buildDrop("modelDrop", "modelMenu", "modelCap", data.models, state.model, (it) => {
+      state.model = it.id;
+      state.modelLocked = true;      // explicit pick wins over auto-selection
+      $("sbEngine").textContent = it.label;
+      toast("Model → " + it.label, 1800);
+      loadHealth();
+    });
+    const cur = data.models.find((m) => m.id === state.model);
+    $("sbEngine").textContent = cur ? cur.label : state.model;
+  } catch (_) {
+    $("modelCap").textContent = "unavailable";
+  }
+}
+
+/** Build the always-visible specialist rail. */
+function renderExpertRail() {
+  const rail = $("expertRail");
+  rail.innerHTML = "";
+  state.experts.forEach((ex) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "exp-chip bubble press" + (ex.id === state.expert ? " on" : "");
+    b.dataset.id = ex.id;
+    b.innerHTML =
+      '<span class="sheen"></span>' +
+      '<span class="dot" style="background:' + ex.accent + ';color:' + ex.accent + '"></span>' +
+      "<span>" + ex.name + '</span><span class="role">' + ex.title + "</span>";
+    b.addEventListener("click", (e) => {
+      if (ex.id === state.expert) return;
+      const r = b.getBoundingClientRect();
+      applyExpert(ex.id, { origin: { x: r.left + r.width / 2, y: r.top + r.height / 2 } });
+    });
+    rail.appendChild(b);
+  });
+}
+
+/** Full-screen handover: the specialist's colour blooms out of the control
+    that was pressed, the name lands, then it clears to the new ribbon. */
+function playHandover(ex, origin) {
+  const veil = $("expertVeil");
+  const o = origin || { x: innerWidth / 2, y: innerHeight * 0.32 };
+  veil.style.setProperty("--ox", ((o.x / innerWidth) * 100).toFixed(1) + "%");
+  veil.style.setProperty("--oy", ((o.y / innerHeight) * 100).toFixed(1) + "%");
+  veil.style.setProperty("--accent", ex.accent);
+  $("veilName").textContent = ex.name;
+  $("veilTitle").textContent = ex.title.toUpperCase();
+  veil.classList.remove("run");
+  void veil.offsetWidth;               // restart the animation
+  veil.classList.add("run");
+  clearTimeout(playHandover._t);
+  playHandover._t = setTimeout(() => veil.classList.remove("run"), 1350);
+}
+
+/** Paint the UI for an expert and cross-fade the ribbon to its spectrum. */
+function applyExpert(id, opts) {
+  const ex = state.experts.find((e) => e.id === id);
+  if (!ex) return;
+  const changed = state.expert !== id;
+  state.expert = id;
+  const cap = $("expertCap"); if (cap) cap.textContent = ex.name;
+  const dot = $("expertDot");
+  if (dot) { dot.style.background = ex.accent; dot.style.color = ex.accent; }
+  const menu = $("expertMenu");
+  if (menu) [...menu.children].forEach((c) => c.classList.toggle("sel", c.dataset.id === id));
+  Viz.setPalette(ex.palette, !!(opts && opts.instant));
+  [...document.querySelectorAll("#expertRail .exp-chip")].forEach((c) => {
+    const on = c.dataset.id === id;
+    c.classList.toggle("on", on);
+    // Centre the active chip on a narrow rail. scrollIntoView is avoided
+    // because it also scrolls ancestors, which shifted the whole page.
+    if (on) {
+      const rail = c.parentElement;
+      if (rail && rail.scrollWidth > rail.clientWidth) {
+        const target = c.offsetLeft - (rail.clientWidth - c.offsetWidth) / 2;
+        rail.scrollTo({ left: Math.max(0, target),
+                        behavior: prefs.reduceMotion ? "auto" : "smooth" });
+      }
+    }
+  });
+  if (changed && !(opts && opts.instant)) playHandover(ex, opts && opts.origin);
+  // The voice follows the specialist unless the user has picked one by hand.
+  if (!state.voiceLocked && ex.voice) {
+    state.voice = ex.voice;
+    if (settingsOpen) buildSettings();   // the sheet owns the voice UI now
+  }
+  // Rules are per specialist; a panel left open must not show stale ones.
+  if (changed && !$("rulesPanel").classList.contains("hidden")) loadRules();
+  if (changed && !(opts && opts.silent)) toast(ex.name + " · " + ex.title, 2200);
+}
+
+/** Inline note in the thread when a question is transferred. */
+function renderHandoff(id) {
+  const ex = state.experts.find((e) => e.id === id);
+  if (!ex) return;
+  const wrap = document.createElement("div");
+  wrap.className = "flex justify-center";
+  const chip = document.createElement("div");
+  chip.className = "handoff";
+  chip.innerHTML =
+    '<span style="width:6px;height:6px;border-radius:999px;background:' + ex.accent +
+    ';box-shadow:0 0 8px 1px ' + ex.accent + '"></span>' +
+    "HANDED TO " + ex.name.toUpperCase() + " · " + ex.title.toUpperCase();
+  wrap.appendChild(chip);
+  thread.appendChild(wrap);
+  scrollDown();
+}
+
+async function loadExperts() {
+  try {
+    const res = await fetch(API + "/api/experts");
+    if (!res.ok) return;
+    const data = await res.json();
+    state.experts = data.experts;
+    const items = data.experts.map((e) => ({ id: e.id, label: e.name, note: e.title }));
+    renderExpertRail();
+    applyExpert(state.expert, { instant: true, silent: true });
+  } catch (_) { /* offline is fine */ }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Settings
+   ═══════════════════════════════════════════════════════════════════════ */
+
+const PREFS_KEY = "aurora.prefs";
+const prefs = (() => {
+  const d = { theme: "obsidian", lang: "en-US", autoRoute: true, tts: true,
+              reduceMotion: false, autoListen: true, voice: "" };
+  try { return Object.assign(d, JSON.parse(localStorage.getItem(PREFS_KEY) || "{}")); }
+  catch (_) { return d; }
+})();
+function savePrefs() {
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (_) {}
+}
+
+let LANGS = [{ id: "en-US", label: "English (US)", voice: "en-US-AvaMultilingualNeural" }];
+
+function applyPrefs() {
+  document.documentElement.setAttribute("data-theme", prefs.theme);
+  if (typeof Viz !== "undefined" && Viz.setLight) Viz.setLight(prefs.theme === "light");
+  document.documentElement.classList.toggle("reduce-motion", !!prefs.reduceMotion);
+  state.ttsEnabled = !!prefs.tts;
+  if (typeof paintSpeaker === "function") paintSpeaker();
+  Speech.setLang(prefs.lang);
+}
+
+const ICONS = {
+  voice: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/></svg>',
+  globe: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18z"/></svg>',
+  theme: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
+  route: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 17h5a4 4 0 0 0 4-4V9a4 4 0 0 1 4-4h3"/><polyline points="17 2 20 5 17 8"/></svg>',
+  spark: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></svg>',
+  brain: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 4a4 4 0 0 0-4 4v8a4 4 0 0 0 8 0V8a4 4 0 0 0-4-4z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>',
+  help:  '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.2 9a2.8 2.8 0 1 1 3.6 2.7c-.6.2-.8.7-.8 1.3v.5"/><line x1="12" y1="17" x2="12" y2="17"/></svg>',
+  info:  '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><line x1="12" y1="8" x2="12" y2="8"/></svg>',
+};
+
+function segRow(label, icon, options, current, onPick) {
+  const wrap = document.createElement("div");
+  const head = document.createElement("div");
+  head.className = "set-row";
+  head.style.cursor = "default";
+  head.innerHTML = '<span class="ico">' + icon + '</span><span class="lbl">' + label + "</span>";
+  wrap.appendChild(head);
+  const seg = document.createElement("div");
+  seg.className = "seg";
+  options.forEach((o) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = o.label;
+    b.className = o.id === current ? "on" : "";
+    b.addEventListener("click", () => {
+      [...seg.children].forEach((c) => c.classList.remove("on"));
+      b.classList.add("on");
+      onPick(o.id);
+    });
+    seg.appendChild(b);
+  });
+  wrap.appendChild(seg);
+  return wrap;
+}
+
+function toggleRow(label, icon, value, onChange) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "set-row";
+  b.innerHTML = '<span class="ico">' + icon + '</span><span class="lbl">' + label +
+                '</span><span class="swch' + (value ? " on" : "") + '"></span>';
+  b.addEventListener("click", () => {
+    const sw = b.querySelector(".swch");
+    const next = !sw.classList.contains("on");
+    sw.classList.toggle("on", next);
+    onChange(next);
+  });
+  return b;
+}
+
+function pickRow(label, icon, value, onClick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "set-row";
+  b.innerHTML = '<span class="ico">' + icon + '</span><span class="lbl">' + label +
+                '</span><span class="val">' + value + "</span>";
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function buildSettings() {
+  const root = $("settings");
+  root.innerHTML = "";
+
+  const group = (title) => {
+    const g = document.createElement("div");
+    g.className = "set-group";
+    const h = document.createElement("div");
+    h.className = "set-head";
+    h.textContent = title;
+    g.appendChild(h);
+    root.appendChild(g);
+    return g;
+  };
+
+  // ── Voice ─────────────────────────────────────────────────────────────
+  const gv = group("VOICE");
+  const voices = state.voiceList || [];
+  const cur = voices.find((v) => v.id === state.voice);
+  gv.appendChild(pickRow("Speaking voice", ICONS.voice, cur ? cur.label : "—", () => openVoiceList()));
+  gv.appendChild(toggleRow("Speak replies aloud", ICONS.spark, state.ttsEnabled, (v) => {
+    prefs.tts = v; savePrefs(); state.ttsEnabled = v; paintSpeaker();
+    if (!v) { try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch (_) {} VoiceQueue.reset(); }
+  }));
+
+  // ── Language ──────────────────────────────────────────────────────────
+  const gl = group("LANGUAGE");
+  const lang = LANGS.find((l) => l.id === prefs.lang) || LANGS[0];
+  gl.appendChild(pickRow("Speech language", ICONS.globe, lang.label, () => openLangList()));
+
+  // ── Appearance ────────────────────────────────────────────────────────
+  const ga = group("APPEARANCE");
+  ga.appendChild(segRow("Theme", ICONS.theme, [
+    { id: "obsidian", label: "Obsidian" }, { id: "graphite", label: "Graphite" },
+    { id: "midnight", label: "Midnight" }, { id: "light", label: "Light" },
+  ], prefs.theme, (id) => { prefs.theme = id; savePrefs(); applyPrefs(); }));
+  ga.appendChild(toggleRow("Reduce motion", ICONS.spark, prefs.reduceMotion, (v) => {
+    prefs.reduceMotion = v; savePrefs(); applyPrefs();
+  }));
+
+  // ── General ───────────────────────────────────────────────────────────
+  const gg = group("GENERAL");
+  gg.appendChild(toggleRow("Auto-transfer to specialists", ICONS.route, prefs.autoRoute, (v) => {
+    prefs.autoRoute = v; savePrefs();
+    toast(v ? "Questions route to the right specialist" : "Staying with the chosen specialist", 2400);
+  }));
+  gg.appendChild(toggleRow("Listen automatically", ICONS.voice, prefs.autoListen, (v) => {
+    prefs.autoListen = v; savePrefs();
+    if (v) { if (state.audioUnlocked) startVoice(); }
+    else { Speech.stop(); Audio.stopMic(); }
+  }));
+
+  // ── Memory ────────────────────────────────────────────────────────────
+  const gm = group("MEMORY & DATA");
+  gm.appendChild(pickRow("Learned rules", ICONS.brain, String(state.rules || 0), () => {
+    closeSettings(); $("rulesPanel").classList.remove("hidden"); loadRules();
+  }));
+  gm.appendChild(pickRow("What it remembers", ICONS.brain, "", () => openMemoryList()));
+  const review = pickRow("Review learning now", ICONS.spark, "", async () => {
+    review.querySelector(".val").textContent = "reviewing\u2026";
+    try {
+      const r = await (await fetch(API + "/api/learning/consolidate?expert=" +
+                       encodeURIComponent(state.expert), { method: "POST" })).json();
+      toast(r.status === "consolidated"
+        ? "Rulebook updated \u2014 " + r.rules + " rule" + (r.rules === 1 ? "" : "s")
+        : "Nothing new to learn yet", 2600);
+      await loadRules(); buildSettings();
+    } catch (_) { toast("Could not review right now.", 2400); }
+  });
+  gm.appendChild(review);
+  gm.appendChild(confirmRow("Forget learned rules", ICONS.trash, async () => {
+    await fetch(API + "/api/rules", { method: "DELETE" });
+    await loadRules(); await loadExperts();
+    toast("Learned rules cleared", 2200);
+  }));
+  gm.appendChild(confirmRow("Delete all conversations", ICONS.trash, async () => {
+    await fetch(API + "/api/sessions", { method: "DELETE" });
+    thread.innerHTML = ""; await loadSessions();
+    toast("Conversation history deleted", 2200);
+  }));
+
+  // ── Help ──────────────────────────────────────────────────────────────
+  const gh = group("HELP");
+  gh.appendChild(pickRow("How to use Aurora", ICONS.help, "", () => showHelp()));
+  gh.appendChild(pickRow("Engine", ICONS.info, state.model || "—", () => {
+    closeSettings();
+    $("modelDrop").classList.add("open");
+  }));
+}
+
+/** Two-step destructive action — no modal, but never a single stray tap. */
+function confirmRow(label, icon, run) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "set-row danger";
+  const paint = (armed) => {
+    b.innerHTML = '<span class="ico">' + icon + '</span><span class="lbl">' +
+      (armed ? "Tap again to confirm" : label) + '</span>' +
+      (armed ? '<span class="val">cancel in 4s</span>' : "");
+  };
+  let armed = false, t = null;
+  paint(false);
+  b.addEventListener("click", async () => {
+    if (!armed) {
+      armed = true; paint(true);
+      t = setTimeout(() => { armed = false; paint(false); }, 4000);
+      return;
+    }
+    clearTimeout(t); armed = false; paint(false);
+    await run();
+    buildSettings();
+  });
+  return b;
+}
+
+function openVoiceList() {
+  const root = $("settings");
+  root.innerHTML = "";
+  const back = document.createElement("button");
+  back.className = "set-row";
+  back.innerHTML = '<span class="ico">&#8592;</span><span class="lbl">Voice</span>';
+  back.addEventListener("click", buildSettings);
+  root.appendChild(back);
+  (state.voiceList || []).forEach((v) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "set-row";
+    b.innerHTML = '<span class="ico">' + (v.id === state.voice ? "&#10003;" : "") +
+      '</span><span class="lbl">' + v.label + '</span><span class="val">' + (v.note || "") + "</span>";
+    b.addEventListener("click", () => {
+      state.voice = v.id; state.voiceLocked = true;
+      prefs.voice = v.id; savePrefs();
+      try { localStorage.setItem("aurora.voice", v.id); } catch (_) {}
+      VoiceQueue.reset();
+      const p = VoiceQueue.open();
+      VoiceQueue.push("Hi, this is " + v.label + ".");
+      VoiceQueue.close();
+      p.then(() => { if (state.status === "SPEAKING") afterSpeaking(); });
+      openVoiceList();
+    });
+    root.appendChild(b);
+  });
+}
+
+/** Everything the assistant has inferred about you, with provenance. */
+async function openMemoryList() {
+  const root = $("settings");
+  root.innerHTML = "";
+  const back = document.createElement("button");
+  back.className = "set-row";
+  back.innerHTML = '<span class="ico">&#8592;</span><span class="lbl">What it remembers</span>';
+  back.addEventListener("click", buildSettings);
+  root.appendChild(back);
+
+  let data;
+  try {
+    data = await (await fetch(API + "/api/memory?expert=" +
+                  encodeURIComponent(state.expert))).json();
+  } catch (_) {
+    const e = document.createElement("div");
+    e.className = "set-row"; e.textContent = "Could not load memory.";
+    root.appendChild(e); return;
+  }
+
+  const live = (data.memories || []).filter((m) => m.active);
+  if (!live.length) {
+    const d = document.createElement("div");
+    d.className = "set-row";
+    d.style.cursor = "default";
+    d.innerHTML = '<span class="lbl" style="color:#8b8b95;font-size:12.5px;line-height:1.55">' +
+      "Nothing remembered yet. Mention something durable \u2014 a preference, a " +
+      "constraint, your routine \u2014 and it will be picked up on its own.</span>";
+    root.appendChild(d);
+  }
+
+  live.forEach((m) => {
+    const row = document.createElement("div");
+    row.className = "set-row";
+    row.style.cursor = "default";
+    row.style.alignItems = "flex-start";
+    const pct = Math.round((m.confidence || 0) * 100);
+    row.innerHTML =
+      '<span class="lbl"><span style="color:#e7e7ea">' + m.text + "</span><br>" +
+      '<span style="color:#6b6b78;font-size:10px">' + m.kind + " \u00b7 " + pct +
+      "% \u00b7 recalled " + (m.uses || 0) + "\u00d7" +
+      (m.reinforced ? " \u00b7 confirmed " + m.reinforced + "\u00d7" : "") +
+      "</span></span>";
+    const del = document.createElement("button");
+    del.className = "press";
+    del.style.cssText = "color:#71717a;flex:none";
+    del.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>';
+    del.addEventListener("click", async () => {
+      await fetch(API + "/api/memory/" + m.id, { method: "DELETE" });
+      openMemoryList();
+    });
+    row.appendChild(del);
+    root.appendChild(row);
+  });
+
+  const superseded = (data.memories || []).filter((m) => !m.active);
+  if (superseded.length) {
+    const h = document.createElement("div");
+    h.className = "set-head";
+    h.textContent = "REPLACED BY NEWER INFORMATION";
+    root.appendChild(h);
+    superseded.slice(0, 6).forEach((m) => {
+      const row = document.createElement("div");
+      row.className = "set-row";
+      row.style.cursor = "default";
+      row.innerHTML = '<span class="lbl" style="color:#6b6b78;text-decoration:line-through">' +
+        m.text + "</span>";
+      root.appendChild(row);
+    });
+  }
+
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.className = "set-row danger";
+  clear.innerHTML = '<span class="ico">' + ICONS.trash + '</span><span class="lbl">Forget everything</span>';
+  let armed = false;
+  clear.addEventListener("click", async () => {
+    if (!armed) {
+      armed = true;
+      clear.querySelector(".lbl").textContent = "Tap again to confirm";
+      setTimeout(() => { armed = false; clear.querySelector(".lbl").textContent = "Forget everything"; }, 4000);
+      return;
+    }
+    await fetch(API + "/api/memory?expert=" + encodeURIComponent(state.expert), { method: "DELETE" });
+    openMemoryList();
+  });
+  root.appendChild(clear);
+}
+
+function openLangList() {
+  const root = $("settings");
+  root.innerHTML = "";
+  const back = document.createElement("button");
+  back.className = "set-row";
+  back.innerHTML = '<span class="ico">&#8592;</span><span class="lbl">Speech language</span>';
+  back.addEventListener("click", buildSettings);
+  root.appendChild(back);
+  LANGS.forEach((l) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "set-row";
+    b.innerHTML = '<span class="ico">' + (l.id === prefs.lang ? "&#10003;" : "") +
+      '</span><span class="lbl">' + l.label + '</span><span class="val">' + l.id + "</span>";
+    b.addEventListener("click", () => {
+      prefs.lang = l.id; savePrefs(); applyPrefs();
+      // A language is useless without a voice that speaks it.
+      if (l.voice) {
+        state.voice = l.voice; state.voiceLocked = true;
+        prefs.voice = l.voice; savePrefs();
+      }
+      toast("Speech language: " + l.label, 2000);
+      openLangList();
+    });
+    root.appendChild(b);
+  });
+}
+
+function showHelp() {
+  const root = $("settings");
+  root.innerHTML = "";
+  const back = document.createElement("button");
+  back.className = "set-row";
+  back.innerHTML = '<span class="ico">&#8592;</span><span class="lbl">How to use Aurora</span>';
+  back.addEventListener("click", buildSettings);
+  root.appendChild(back);
+  const lines = [
+    ["Speak", "Tap anywhere once to grant the microphone. Aurora listens continuously and answers when you pause."],
+    ["Specialists", "Pick one from the rail at the top. Questions outside a specialist's field transfer automatically."],
+    ["Camera", "Tap once to open the sensor, again to capture. Hold to close. Answers are grounded to what is in frame."],
+    ["Documents", "Upload or drop a PDF, DOCX, image or text file and ask about its contents."],
+    ["Teaching", "Thumbs-down a reply and say what it should have done. That specialist writes itself a permanent rule."],
+    ["Quota", "The free tier allows 20 requests per model per day. Switch model in the header when one runs dry."],
+  ];
+  lines.forEach(([t, d]) => {
+    const div = document.createElement("div");
+    div.className = "set-row";
+    div.style.cursor = "default";
+    div.style.alignItems = "flex-start";
+    div.innerHTML = '<span class="lbl"><span style="color:#e7e7ea;font-weight:600">' + t +
+      '</span><br><span style="color:#8b8b95;font-size:12px;line-height:1.5">' + d + "</span></span>";
+    root.appendChild(div);
+  });
+}
+
+let settingsOpen = false;
+function openSettings() {
+  buildSettings();
+  const el = $("settings");
+  el.classList.remove("off");
+  el.classList.add("on");
+  $("settingsScrim").classList.add("on");
+  settingsOpen = true;
+}
+function closeSettings() {
+  if (!settingsOpen) return;
+  const el = $("settings");
+  el.classList.remove("on");
+  el.classList.add("off");
+  $("settingsScrim").classList.remove("on");
+  settingsOpen = false;
+  setTimeout(() => el.classList.remove("off"), 320);
+}
+$("settingsBtn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  settingsOpen ? closeSettings() : openSettings();
+});
+$("settingsScrim").addEventListener("click", closeSettings);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSettings(); });
+
+function loadVoices(list, active) {
+  if (!list || !list.length) return;
+  state.voiceList = list;
+  const saved = (() => { try { return localStorage.getItem("aurora.voice") || ""; } catch (_) { return ""; } })();
+  const remembered = prefs.voice || saved;
+  if (list.some((v) => v.id === remembered)) { state.voice = remembered; state.voiceLocked = true; }
+  else state.voice = active || list[0].id;
+  if (settingsOpen) buildSettings();
+}
+
+async function loadHealth() {
+  try {
+    const res = await fetch(API + "/api/health");
+    if (!res.ok) return;
+    const h = await res.json();
+    if (h.languages && h.languages.length) LANGS = h.languages;
+    if (h.quota) Telemetry.quota(h.quota);
+    if (!state.modelLocked) state.model = h.fastest || h.model;
+    loadVoices(h.tts_voices, h.tts_voice);
+  } catch (_) { /* offline is fine */ }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   7.  Sessions sidebar
+   ═══════════════════════════════════════════════════════════════════════ */
+
+async function loadSessions() {
+  try {
+    const res = await fetch(API + "/api/sessions");
+    if (!res.ok) return;
+    const rows = await res.json();
+    const list = $("sessionList");
+    list.innerHTML = "";
+    if (!rows.length) {
+      const d = document.createElement("div");
+      d.className = "px-3 py-3 text-[12.5px] text-zinc-600";
+      d.textContent = "No past sessions yet.";
+      list.appendChild(d);
+      return;
+    }
+    rows.forEach((r) => {
+      const row = document.createElement("button");
+      row.className = "session-row press text-left px-3 py-2.5 hover:bg-white/[.07] flex flex-col gap-0.5";
+      if (r.session_id === state.sessionId) row.classList.add("active");
+      const t = document.createElement("div");
+      t.className = "text-[13px] text-zinc-200 truncate";
+      t.textContent = r.title || "Session";
+      const s = document.createElement("div");
+      s.className = "text-[10.5px] text-zinc-600";
+      s.textContent = (r.messages || 0) + " messages · " + String(r.last_at || r.created_at || "").slice(0, 16);
+      row.appendChild(t); row.appendChild(s);
+      row.addEventListener("click", () => openSession(r.session_id));
+      list.appendChild(row);
+    });
+  } catch (_) { /* offline is fine */ }
+}
+
+async function openSession(id) {
+  try {
+    const res = await fetch(API + "/api/sessions/" + encodeURIComponent(id));
+    if (!res.ok) { toast("Could not open that session."); return; }
+    const data = await res.json();
+    state.sessionId = id;
+    thread.innerHTML = "";
+    liveBubble = null;
+    ignite();
+    // Restore the specialist this conversation belonged to, so its persona,
+    // voice and ribbon match what the transcript was actually answered by.
+    const owner = [...data.messages].reverse().find((m) => m.expert);
+    if (owner && owner.expert !== state.expert) applyExpert(owner.expert, { silent: true, instant: true });
+    let lastUser = "";
+    data.messages.forEach((m) => {
+      if (m.role === "user") { renderUser(m.content, false); lastUser = m.content; }
+      else renderAI(m.content, lastUser, { grounded: !!m.file_kind || !!m.has_image });
+    });
+    closeSidebar();
+    loadSessions();
+    scrollDown();
+  } catch (_) { toast("Could not open that session."); }
+}
+
+function openSidebar() { $("sidebar").classList.add("open"); $("scrim").classList.add("on"); loadSessions(); }
+function closeSidebar() { $("sidebar").classList.remove("open"); $("scrim").classList.remove("on"); }
+
+$("menuBtn").addEventListener("click", openSidebar);
+$("scrim").addEventListener("click", closeSidebar);
+
+$("newSession").addEventListener("click", () => {
+  state.sessionId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())).replace(/-/g, "");
+  state.burned = 0;
+  state.pendingImage = null; state.pendingFile = null;
+  thread.innerHTML = "";
+  liveBubble = null;
+  Vessel.hide();
+  VoiceQueue.reset();
+  $("drawer").classList.remove("open");
+  document.body.classList.remove("drawer-open");
+  $("keyboardBtn").classList.remove("text-white");
+  $("typeInput").value = "";
+  $("typeInput").placeholder = "Type a message…";
+  $("rulesPanel").classList.add("hidden");
+  closeSettings();
+  liveBubble = null;
+  state.lastUser = ""; state.lastAI = "";
+  try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch (_) {}
+  try { ttsAudio.pause(); } catch (_) {}
+  Telemetry.tokens(0, 0, 0);
+  $("mLatency").textContent = "● — ms";
+  setStatus("IDLE");
+  closeSidebar();
+  Viz.recentre();               // ribbon returns to the centred launch lens
+  loadSessions();
+});
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   8.  Speech recognition
+   ═══════════════════════════════════════════════════════════════════════ */
+
+/* ═══════════════════════════════════════════════════════════════════════
+   Image Studio — look at it, find things in it, edit it.
+
+   Recognition runs server-side against /api/vision; editing is all local
+   canvas work, so a filter is instant and costs no quota. The pipeline is
+   source -> adjustments+film -> optional highlight overlay, re-run from the
+   original every time so edits never compound.
+   ═══════════════════════════════════════════════════════════════════════ */
+const Studio = (() => {
+  let source = null;          // the untouched HTMLImageElement
+  let sourceB64 = "";         // what the server was given
+  let film = "none";
+  let mark = null;            // { box:[x0,y0,x1,y1], label }
+  const tune = { bright: 100, contrast: 100, sat: 100, warm: 0, blur: 0, vig: 0, fade: 0 };
+
+  /* Film presets.
+
+     CSS filter strings could not carry these looks — they have no tone curve,
+     so "vintage" came out as a weak sepia wash instead of lifted, milky blacks
+     with warm highlights. Each film is graded properly instead: per-channel
+     levels and gamma baked into a 256-entry lookup table, then saturation,
+     an S-curve, a split-tone wash and grain applied in one pixel pass. */
+  const FILMS = [
+    { id: "none", name: "Original" },
+
+    { id: "clarendon", name: "Clarendon",
+      lift: [0.00, 0.02, 0.08], gain: [1.02, 1.00, 0.98], gamma: [1.00, 1.00, 0.96],
+      contrast: 0.34, sat: 1.42, wash: [90, 160, 255, 0.10], mode: "overlay" },
+
+    { id: "gingham", name: "Gingham",
+      lift: [0.06, 0.05, 0.08], gain: [0.97, 0.98, 1.00], gamma: [1.06, 1.04, 1.00],
+      contrast: -0.10, sat: 0.82, wash: [232, 228, 255, 0.16], mode: "soft-light" },
+
+    { id: "moon", name: "Moon",
+      lift: [0.05, 0.05, 0.07], gain: [1.00, 1.00, 1.02], gamma: [1.02, 1.02, 1.02],
+      contrast: 0.22, sat: 0.00, wash: [150, 160, 190, 0.14], mode: "soft-light" },
+
+    { id: "lark", name: "Lark",
+      lift: [0.02, 0.03, 0.02], gain: [1.03, 1.02, 0.99], gamma: [0.97, 0.98, 1.02],
+      contrast: -0.06, sat: 1.22, wash: [255, 245, 215, 0.10], mode: "overlay" },
+
+    { id: "juno", name: "Juno",
+      lift: [0.02, 0.00, 0.02], gain: [1.06, 1.00, 0.96], gamma: [0.95, 1.00, 1.04],
+      contrast: 0.26, sat: 1.55, wash: [255, 120, 80, 0.12], mode: "soft-light" },
+
+    { id: "reyes", name: "Reyes",
+      lift: [0.11, 0.10, 0.08], gain: [1.00, 0.99, 0.96], gamma: [0.98, 1.00, 1.04],
+      contrast: -0.16, sat: 0.72, wash: [255, 235, 200, 0.14], mode: "soft-light" },
+
+    { id: "mono", name: "Mono",
+      lift: [0.01, 0.01, 0.01], gain: [1.00, 1.00, 1.00], gamma: [1.00, 1.00, 1.00],
+      contrast: 0.30, sat: 0.00 },
+
+    { id: "vintage", name: "Vintage",
+      lift: [0.14, 0.10, 0.05], gain: [1.02, 0.97, 0.88], gamma: [0.94, 1.00, 1.10],
+      contrast: 0.10, sat: 0.78, wash: [150, 95, 40, 0.16], mode: "soft-light", grain: 14 },
+
+    { id: "noir", name: "Noir",
+      lift: [0.00, 0.00, 0.00], gain: [1.00, 1.00, 1.00], gamma: [1.06, 1.06, 1.06],
+      contrast: 0.62, sat: 0.00, grain: 10 },
+
+    { id: "cold", name: "Cold",
+      lift: [0.00, 0.02, 0.07], gain: [0.94, 0.99, 1.08], gamma: [1.04, 1.00, 0.94],
+      contrast: 0.24, sat: 1.15, wash: [60, 130, 255, 0.12], mode: "soft-light" },
+
+    { id: "warm", name: "Warm",
+      lift: [0.07, 0.03, 0.00], gain: [1.09, 1.01, 0.92], gamma: [0.94, 0.99, 1.06],
+      contrast: 0.20, sat: 1.25, wash: [255, 145, 55, 0.14], mode: "soft-light" },
+
+    { id: "fade", name: "Fade",
+      lift: [0.19, 0.19, 0.21], gain: [0.94, 0.94, 0.95], gamma: [1.00, 1.00, 1.00],
+      contrast: -0.26, sat: 0.68, wash: [255, 250, 245, 0.10], mode: "screen" },
+
+    { id: "vivid", name: "Vivid",
+      lift: [0.00, 0.00, 0.00], gain: [1.04, 1.04, 1.04], gamma: [0.94, 0.94, 0.94],
+      contrast: 0.46, sat: 1.85 },
+
+    { id: "dream", name: "Dream",
+      lift: [0.10, 0.06, 0.12], gain: [1.02, 0.99, 1.05], gamma: [0.97, 1.00, 0.97],
+      contrast: -0.04, sat: 1.30, wash: [255, 130, 215, 0.14], mode: "soft-light", bloom: 0.35 },
+
+    { id: "sierra", name: "Sierra",
+      lift: [0.12, 0.09, 0.06], gain: [1.00, 0.98, 0.94], gamma: [0.96, 1.00, 1.06],
+      contrast: 0.06, sat: 0.88, wash: [255, 200, 140, 0.13], mode: "overlay", bloom: 0.22 },
+
+    { id: "willow", name: "Willow",
+      lift: [0.06, 0.06, 0.09], gain: [0.99, 0.99, 1.03], gamma: [1.02, 1.02, 0.99],
+      contrast: 0.18, sat: 0.12, wash: [190, 180, 220, 0.16], mode: "soft-light" },
+
+    { id: "kodak", name: "Kodak",
+      lift: [0.04, 0.03, 0.02], gain: [1.08, 1.02, 0.93], gamma: [0.93, 0.99, 1.05],
+      contrast: 0.30, sat: 1.40, wash: [255, 170, 90, 0.09], mode: "overlay", grain: 8 },
+
+    { id: "cyber", name: "Cyber",
+      lift: [0.02, 0.00, 0.10], gain: [1.05, 0.93, 1.14], gamma: [0.94, 1.04, 0.90],
+      contrast: 0.40, sat: 1.55, wash: [130, 40, 255, 0.14], mode: "overlay" },
+  ];
+
+  /* One 256-entry table per channel, rebuilt only when the film or the
+     adjustment sliders change — the pixel loop then costs one array read per
+     channel instead of a pow() per pixel. */
+  const lutCache = { key: "", r: null, g: null, b: null };
+
+  function sCurve(x, amount) {
+    if (!amount) return x;
+    if (amount > 0) {
+      const k = amount * 3.2;
+      return 1 / (1 + Math.exp(-k * (x - 0.5))) * (1 + 2 / (Math.exp(k / 2) + 1))
+             - 1 / (Math.exp(k / 2) + 1);
+    }
+    return x + (0.5 - x) * (-amount) * 0.85;
+  }
+
+  function buildLUT(f) {
+    const key = [f.id, tune.bright, tune.contrast, tune.sat, tune.warm, tune.fade].join("|");
+    if (lutCache.key === key) return lutCache;
+    const lift = f.lift || [0, 0, 0], gain = f.gain || [1, 1, 1], gamma = f.gamma || [1, 1, 1];
+    const userBright = tune.bright / 100;
+    const userContrast = (tune.contrast - 100) / 100;
+    const warm = tune.warm / 100;
+    const fade = tune.fade / 100;
+    const chan = [new Uint8ClampedArray(256), new Uint8ClampedArray(256), new Uint8ClampedArray(256)];
+    for (let c = 0; c < 3; c++) {
+      const warmShift = c === 0 ? warm * 0.10 : c === 2 ? -warm * 0.10 : 0;
+      for (let v = 0; v < 256; v++) {
+        let x = v / 255;
+        x = lift[c] + x * (gain[c] - lift[c]);       // levels
+        x = Math.pow(Math.max(0, x), 1 / gamma[c]);  // per-channel gamma
+        x = sCurve(x, (f.contrast || 0) + userContrast);
+        x = x * userBright + warmShift;
+        x = fade + x * (1 - fade);                    // milky blacks
+        chan[c][v] = Math.round(Math.min(1, Math.max(0, x)) * 255);
+      }
+    }
+    lutCache.key = key; lutCache.r = chan[0]; lutCache.g = chan[1]; lutCache.b = chan[2];
+    return lutCache;
+  }
+
+  /** Grade in place. `f` is the film; the sliders ride on top of it. */
+  function grade(ctx, w, h, f) {
+    if (f.id === "none" && tune.bright === 100 && tune.contrast === 100 &&
+        tune.sat === 100 && !tune.warm && !tune.fade) return;
+    const lut = buildLUT(f);
+    const img = ctx.getImageData(0, 0, w, h);
+    const d = img.data;
+    const sat = (f.sat === undefined ? 1 : f.sat) * (tune.sat / 100);
+    const grain = f.grain || 0;
+    for (let i = 0; i < d.length; i += 4) {
+      let r = lut.r[d[i]], g = lut.g[d[i + 1]], b = lut.b[d[i + 2]];
+      if (sat !== 1) {
+        const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r = l + (r - l) * sat; g = l + (g - l) * sat; b = l + (b - l) * sat;
+      }
+      if (grain) {
+        const n = (Math.random() - 0.5) * grain;
+        r += n; g += n; b += n;
+      }
+      d[i] = r; d[i + 1] = g; d[i + 2] = b;
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  const el = (id) => document.getElementById(id);
+  const filmOf = (id) => FILMS.find((f) => f.id === id) || FILMS[0];
+
+  /** Paint `img` through the current look into `ctx` at w×h. */
+  function paint(ctx, img, w, h, f, withMark) {
+    ctx.save();
+    ctx.filter = tune.blur ? `blur(${tune.blur / 4}px)` : "none";
+    ctx.drawImage(img, 0, 0, w, h);
+    ctx.restore();
+
+    grade(ctx, w, h, f);
+
+    if (f.bloom) {
+      // Lift the highlights into a soft glow — the "dreamy" half of the look.
+      const soft = document.createElement("canvas");
+      soft.width = w; soft.height = h;
+      const sc = soft.getContext("2d");
+      sc.filter = `blur(${Math.max(3, Math.min(w, h) * 0.02)}px) brightness(1.22)`;
+      sc.drawImage(ctx.canvas, 0, 0);
+      ctx.save();
+      ctx.globalCompositeOperation = "screen";
+      ctx.globalAlpha = f.bloom;
+      ctx.drawImage(soft, 0, 0);
+      ctx.restore();
+    }
+    if (f.wash) {
+      ctx.save();
+      ctx.globalCompositeOperation = f.mode || "overlay";
+      ctx.fillStyle = `rgba(${f.wash[0]},${f.wash[1]},${f.wash[2]},${f.wash[3]})`;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
+    if (tune.vig) {
+      const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.22,
+                                         w / 2, h / 2, Math.max(w, h) * 0.76);
+      g.addColorStop(0, "rgba(0,0,0,0)");
+      g.addColorStop(1, `rgba(0,0,0,${tune.vig / 100 * 0.86})`);
+      ctx.save(); ctx.fillStyle = g; ctx.fillRect(0, 0, w, h); ctx.restore();
+    }
+    if (withMark && mark && mark.box) {
+      const [a, b, c, d] = mark.box;
+      const x = a * w, y = b * h, bw = (c - a) * w, bh = (d - b) * h;
+      const pad = Math.max(3, Math.min(w, h) * 0.012);
+      ctx.save();
+      // Dim everything except the find, so the eye goes straight to it.
+      ctx.fillStyle = "rgba(6,7,10,.58)";
+      ctx.beginPath();
+      ctx.rect(0, 0, w, h);
+      ctx.rect(x - pad, y - pad, bw + pad * 2, bh + pad * 2);
+      ctx.fill("evenodd");
+      ctx.strokeStyle = "#5fe6c0";
+      ctx.lineWidth = Math.max(2, Math.min(w, h) * 0.006);
+      ctx.shadowColor = "rgba(95,230,192,.85)";
+      ctx.shadowBlur = ctx.lineWidth * 3.2;
+      ctx.strokeRect(x - pad, y - pad, bw + pad * 2, bh + pad * 2);
+      ctx.restore();
+      if (mark.label) {
+        ctx.save();
+        ctx.font = `600 ${Math.max(11, Math.min(w, h) * 0.03)}px ui-sans-serif, system-ui, sans-serif`;
+        const tw = ctx.measureText(mark.label).width + 14;
+        const th = Math.max(17, Math.min(w, h) * 0.045);
+        const lx = Math.min(Math.max(0, x - pad), Math.max(0, w - tw));
+        let ly = y - pad - th - 3;
+        if (ly < 0) ly = Math.min(h - th, y + bh + pad + 3);
+        ctx.fillStyle = "rgba(8,10,14,.86)";
+        ctx.fillRect(lx, ly, tw, th);
+        ctx.fillStyle = "#9ff3da";
+        ctx.fillText(mark.label, lx + 7, ly + th * 0.72);
+        ctx.restore();
+      }
+    }
+  }
+
+  let pendingRender = 0, renderTries = 0;
+
+  function render() {
+    const cv = el("stCanvas");
+    if (!source) { cv.width = cv.height = 0; return; }
+    const stage = el("stStage").getBoundingClientRect();
+    // The panel animates in, so a render fired during the transition measures
+    // a stage a couple of pixels wide and bakes the image to a thumbnail.
+    // Wait for a real layout instead of guessing.
+    if (stage.width < 40 || stage.height < 40) {
+      // Bounded: a tab that is hidden or a pane reporting a zero viewport
+      // would otherwise spin a rAF loop for ever.
+      if (renderTries++ < 40) {
+        cancelAnimationFrame(pendingRender);
+        pendingRender = requestAnimationFrame(render);
+      }
+      return;
+    }
+    renderTries = 0;
+    const maxW = Math.max(80, stage.width - 16), maxH = Math.max(80, stage.height - 16);
+    const k = Math.min(maxW / source.naturalWidth, maxH / source.naturalHeight, 1);
+    cv.width = Math.round(source.naturalWidth * k);
+    cv.height = Math.round(source.naturalHeight * k);
+    paint(cv.getContext("2d"), source, cv.width, cv.height, filmOf(film), true);
+  }
+
+  function buildFilms() {
+    const host = el("stFilms");
+    host.innerHTML = "";
+    FILMS.forEach((f) => {
+      const wrap = document.createElement("button");
+      wrap.className = "st-film press" + (f.id === film ? " on" : "");
+      wrap.dataset.film = f.id;
+      const c = document.createElement("canvas");
+      c.width = c.height = 72;
+      const label = document.createElement("span");
+      label.textContent = f.name;
+      wrap.append(c, label);
+      host.appendChild(wrap);
+      if (source) {
+        // Square centre-crop so every swatch is comparable.
+        const s = Math.min(source.naturalWidth, source.naturalHeight);
+        const sx = (source.naturalWidth - s) / 2, sy = (source.naturalHeight - s) / 2;
+        const ctx = c.getContext("2d");
+        ctx.drawImage(source, sx, sy, s, s, 0, 0, 72, 72);
+        // Swatches are graded with the film alone, so they compare like for
+        // like no matter where the adjustment sliders happen to sit.
+        const held = { ...tune };
+        Object.assign(tune, { bright: 100, contrast: 100, sat: 100, warm: 0, fade: 0 });
+        lutCache.key = "";
+        grade(ctx, 72, 72, f);
+        if (f.wash) {
+          ctx.save(); ctx.globalCompositeOperation = f.mode || "overlay";
+          ctx.fillStyle = `rgba(${f.wash[0]},${f.wash[1]},${f.wash[2]},${f.wash[3]})`;
+          ctx.fillRect(0, 0, 72, 72); ctx.restore();
+        }
+        Object.assign(tune, held); lutCache.key = "";
+      }
+      wrap.addEventListener("click", () => {
+        film = f.id;
+        [...host.children].forEach((n) => n.classList.toggle("on", n.dataset.film === film));
+        render();
+      });
+    });
+  }
+
+  /** The inventory, as chips you can tap to highlight one. */
+  function renderObjects(list) {
+    const host = el("stObjs");
+    host.innerHTML = "";
+    host.hidden = !list.length;
+    list.forEach((o) => {
+      const chip = document.createElement("button");
+      chip.className = "st-obj press";
+      const n = (o.count === null || o.count === undefined || o.count === 1)
+        ? "" : ` ×${o.count}`;
+      chip.textContent = o.label + n;
+      chip.title = o.note || o.kind || "";
+      if (o.box) {
+        chip.addEventListener("click", () => {
+          mark = { box: o.box, label: o.label.slice(0, 30) };
+          render();
+          say(`${o.label} — ${o.note || o.kind || "highlighted"}.`);
+        });
+      } else {
+        chip.disabled = true;
+      }
+      host.appendChild(chip);
+    });
+  }
+
+  function say(text) {
+    const box = el("stSay");
+    box.hidden = !text;
+    box.textContent = text || "";
+  }
+  function busy(on, label) {
+    el("stBusy").hidden = !on;
+    el("stBusyText").textContent = label || "Looking…";
+  }
+  function status(t) { el("stSub") ; el("stStatus").textContent = t; }
+
+  async function load(fileOrB64, name) {
+    const b64 = typeof fileOrB64 === "string" ? fileOrB64 : await new Promise((res) => {
+      const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(fileOrB64);
+    });
+    await new Promise((res, rej) => {
+      const img = new Image();
+      img.onload = () => { source = img; res(); };
+      img.onerror = rej;
+      img.src = b64;
+    });
+    sourceB64 = b64;
+    mark = null;
+    el("stEmpty").hidden = true;
+    status(name || `${source.naturalWidth} × ${source.naturalHeight}`);
+    say("");
+    buildFilms();
+    render();
+  }
+
+  async function ask(mode, target) {
+    if (!source) { say("Load a photo first."); return; }
+    busy(true, mode === "locate" ? `Searching for ${target}…`
+              : mode === "read" ? "Reading the text…" : "Looking at it…");
+    try {
+      const res = await fetch(API + "/api/vision", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, target: target || "",
+                               image_base64: sourceB64, annotate: false }),
+      });
+      const d = await res.json();
+      if (!res.ok) { say(d.detail || "That did not work."); return; }
+      if (mode === "detect") {
+        renderObjects(d.objects || []);
+        say(d.say || "");
+      } else if (mode === "locate") {
+        if (d.found && d.box) {
+          mark = { box: d.box, label: (target || "").slice(0, 36) };
+          render();
+          say(`${d.say} ${d.what ? "I can see " + d.what + "." : ""}`.trim());
+        } else {
+          mark = null; render();
+          // An honest miss, said as a miss — the old engine pointed somewhere
+          // wrong with full confidence instead.
+          say(d.say || d.what || "I could not find that in this image.");
+        }
+      } else {
+        say(d.text || d.say || "");
+      }
+      if (state.ttsEnabled && (d.say || d.text)) speak((d.say || d.text).slice(0, 420));
+    } catch (_) {
+      say("Could not reach the vision service.");
+    } finally { busy(false); }
+  }
+
+  function exportCanvas() {
+    if (!source) return null;
+    const out = document.createElement("canvas");
+    out.width = source.naturalWidth; out.height = source.naturalHeight;
+    paint(out.getContext("2d"), source, out.width, out.height, filmOf(film), !!mark);
+    return out.toDataURL("image/jpeg", 0.92);
+  }
+
+  function open(withImage) {
+    document.body.classList.add("studio-open");
+    el("studio").setAttribute("aria-hidden", "false");
+    if (withImage) load(withImage).catch(() => say("That image could not be opened."));
+    requestAnimationFrame(render);
+  }
+  function close() {
+    document.body.classList.remove("studio-open");
+    el("studio").setAttribute("aria-hidden", "true");
+  }
+
+
+  /* ── Voice control ──────────────────────────────────────────────────────
+     Everything the panel can do by hand, it can do by voice. Commands are
+     matched against the spoken text; anything that is not a command falls
+     through and becomes an ordinary question to Aurora, so talking about a
+     photo still works. */
+
+  const NUDGE = { "a bit": 8, "a little": 8, "slightly": 6, "much": 26,
+                  "a lot": 26, "way": 26, "really": 22, "very": 22 };
+
+  function nudgeSize(text, base) {
+    for (const [word, amount] of Object.entries(NUDGE)) {
+      if (text.includes(word)) return amount;
+    }
+    return base;
+  }
+
+  function setTune(key, value, label) {
+    const map = { bright: "sBright", contrast: "sContrast", sat: "sSat",
+                  warm: "sWarm", blur: "sBlur", fade: "sFade", vig: "sVig" };
+    const input = el(map[key]);
+    const lo = Number(input.min), hi = Number(input.max);
+    tune[key] = Math.max(lo, Math.min(hi, Math.round(value)));
+    input.value = tune[key];
+    input.parentElement.querySelector("i").textContent = String(tune[key]);
+    lutCache.key = "";
+    render();
+    return `${label} ${tune[key]}`;
+  }
+
+  function applyFilm(id, spokenName) {
+    film = id;
+    document.querySelectorAll("#stFilms .st-film").forEach((n) =>
+      n.classList.toggle("on", n.dataset.film === id));
+    lutCache.key = "";
+    render();
+    return `${spokenName || filmOf(id).name} applied`;
+  }
+
+  /** Spoken aliases for the films — people do not say "apply willow". */
+  const FILM_WORDS = [
+    [/\b(black and white|greyscale|grayscale|monochrome|mono)\b/, "mono"],
+    [/\b(noir|film noir|high contrast black)\b/, "noir"],
+    [/\b(vintage|retro|old photo|aged|nostalgic)\b/, "vintage"],
+    [/\b(warm|warmer|golden|sunset|cosy|cozy)\b/, "warm"],
+    [/\b(cold|cool|cooler|blue tone|icy|winter)\b/, "cold"],
+    [/\b(vivid|punchy|pop|saturated|vibrant)\b/, "vivid"],
+    [/\b(fade|faded|matte|washed out|milky)\b/, "fade"],
+    [/\b(dream|dreamy|soft glow|ethereal)\b/, "dream"],
+    [/\b(clarendon)\b/, "clarendon"], [/\b(gingham)\b/, "gingham"],
+    [/\b(moon)\b/, "moon"], [/\b(lark)\b/, "lark"], [/\b(juno)\b/, "juno"],
+    [/\b(reyes)\b/, "reyes"], [/\b(sierra)\b/, "sierra"], [/\b(willow)\b/, "willow"],
+    [/\b(kodak|film stock|kodachrome)\b/, "kodak"],
+    [/\b(cyber|cyberpunk|neon)\b/, "cyber"],
+    [/\b(original|no filter|remove the filter|clear the filter)\b/, "none"],
+  ];
+
+  /**
+   * Try to run `raw` as a studio command.
+   *   string -> handled; say this back
+   *   true   -> handled; the action speaks its own result, stay quiet
+   *   null   -> not a command; let it become an ordinary question
+   */
+  function command(raw) {
+    const t = (raw || "").toLowerCase().trim().replace(/[.!]+$/, "");
+    if (!t) return null;
+
+    if (/\b(close|hide|exit|dismiss)\b.*\b(studio|editor|panel|this)\b/.test(t)
+        || /^(close|exit|done)$/.test(t)) { close(); return "Closed."; }
+
+    if (/\b(upload|choose|open|pick|select|add|import)\b.*\b(photo|picture|image|file|pic)\b/.test(t)) {
+      return pickFile();
+    }
+    if (/\b(camera|webcam)\b/.test(t) && /\b(use|take|grab|capture|snap|from)\b/.test(t)) {
+      el("stUseCam").click();
+      return "Taking a frame from the camera.";
+    }
+
+    if (/\b(save|download|export|keep)\b/.test(t) && !/\bto chat\b/.test(t)) {
+      if (!source) return "Load a photo first.";
+      el("stSave").click();
+      return "Saved to your downloads.";
+    }
+    if (/\bsend\b.*\bchat\b/.test(t)) {
+      if (!source) return "Load a photo first.";
+      el("stSend").click();
+      return "Attached to the conversation.";
+    }
+
+    if (!source && !/\b(upload|choose|camera)\b/.test(t)) return "Load a photo first.";
+
+    // Vision
+    let m = t.match(/\b(?:find|locate|spot|point out|highlight|where is|where's|show me)\s+(?:the\s+|a\s+|an\s+)?(.+?)(?:\s+(?:in|on)\s+(?:this|the)\s+(?:image|photo|picture|pic|frame))?$/);
+    if (m && m[1] && !/^(it|that|this)$/.test(m[1].trim())) {
+      const target = m[1].trim();
+      el("stFind").value = target;
+      ask("locate", target);
+      return true;                      // ask() speaks its own result
+    }
+    if (/\b(what(?:'s| is)? in (?:it|this|the (?:image|photo|picture))|list (?:the )?objects|identify|classify|inventory|what can you see)\b/.test(t)) {
+      ask("detect"); return true;
+    }
+    if (/\b(describe|what(?:'s| is) (?:in )?this|what do you see|tell me about)\b/.test(t)) {
+      ask("describe"); return true;
+    }
+    if (/\b(read|ocr)\b.*\b(text|writing|words|sign|label)\b/.test(t)
+        || /^read (it|this)$/.test(t)) { ask("read"); return true; }
+    if (/\b(clear|remove|hide)\b.*\b(highlight|marker|box|spotlight)\b/.test(t)) {
+      mark = null; render(); say(""); return "Highlight cleared.";
+    }
+
+    // Adjustment intent is resolved BEFORE films, because several film names
+    // are also the name of a slider. "make it warmer" and "add some fade" are
+    // nudges; "give it a warm look" and "apply fade" are films, and the
+    // difference is the more/less/add wording.
+    const up = /\b(more|increase|raise|boost|add|up|higher|brighter|warmer|cooler|softer)\b/.test(t);
+    const down = /\b(less|decrease|lower|reduce|drop|down|darker|remove|dull)\b/.test(t);
+    const step = nudgeSize(t, 15);
+    const ADJUSTABLE = /\b(bright|expos|contrast|saturat|colou?r|warm|cool|cold|blur|soft|fade|matte|vignette)/;
+    const nudging = (up || down) && ADJUSTABLE.test(t);
+
+    // Films
+    if (!nudging && (/\b(filter|look|effect|style|preset|make it|apply|give it)\b/.test(t)
+        || FILM_WORDS.some(([re]) => re.test(t)))) {
+      for (const [re, id] of FILM_WORDS) {
+        if (re.test(t)) return applyFilm(id);
+      }
+    }
+
+    if (/\bbright|expos/.test(t))
+      return setTune("bright", tune.bright + (down ? -step : step), "Brightness");
+    if (/\bcontrast/.test(t))
+      return setTune("contrast", tune.contrast + (down ? -step : step), "Contrast");
+    if (/\bsaturat|colou?r(?:ful)?\b/.test(t))
+      return setTune("sat", tune.sat + (down ? -step : step), "Saturation");
+    if (/\bwarm|temperatur/.test(t))
+      return setTune("warm", tune.warm + (down ? -step : step), "Warmth");
+    if (/\bcool|cold/.test(t) && (up || down))
+      return setTune("warm", tune.warm - step, "Warmth");
+    if (/\bblur|soft/.test(t))
+      return setTune("blur", down ? tune.blur - 3 : tune.blur + 3, "Blur");
+    if (/\bfade|matte/.test(t))
+      return setTune("fade", down ? tune.fade - 12 : tune.fade + 12, "Fade");
+    if (/\bvignette|edges? dark|dark edges/.test(t))
+      return setTune("vig", down ? tune.vig - 22 : tune.vig + 22, "Vignette");
+    if (/\b(reset|start over|undo everything|clear (?:the )?(?:edits|adjustments))\b/.test(t)) {
+      el("stReset").click(); film = "none"; applyFilm("none"); return "Back to the original.";
+    }
+    if (up || down) {
+      // "make it brighter" with no named control still reads as brightness.
+      return setTune("bright", tune.bright + (down ? -step : step), "Brightness");
+    }
+    return null;
+  }
+
+  /* A file picker needs a real user gesture; a spoken command is not one, so
+     the call is attempted and the panel says what to do if the browser blocks
+     it rather than failing silently. */
+  function pickFile() {
+    try {
+      el("stFile").click();
+      return "Pick a photo from the chooser.";
+    } catch (_) {
+      say("Tap 'Choose photo' — your browser only opens the file picker on a tap.");
+      return "Tap Choose photo to pick a file.";
+    }
+  }
+
+  function wire() {
+    el("studioBtn").addEventListener("click", () => open());
+    el("stClose").addEventListener("click", close);
+    el("studioScrim").addEventListener("click", close);
+    el("stOpen").addEventListener("click", () => el("stFile").click());
+    el("stFile").addEventListener("change", (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) load(f, f.name).catch(() => say("That file could not be read."));
+      e.target.value = "";
+    });
+    el("stUseCam").addEventListener("click", () => {
+      if (!Camera.isOpen()) { say("Turn the camera on first."); return; }
+      const shot = Camera.capture();
+      if (!shot.ok) { say(shot.why); return; }
+      load("data:image/jpeg;base64," + shot.base64, "camera frame");
+    });
+
+    el("stFindBtn").addEventListener("click", () => {
+      const t = el("stFind").value.trim();
+      if (t) ask("locate", t);
+    });
+    el("stFind").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); el("stFindBtn").click(); }
+    });
+    document.querySelectorAll('#studio [data-act]').forEach((b) => {
+      b.addEventListener("click", () => {
+        const a = b.dataset.act;
+        if (a === "clear") {
+          mark = null; render(); say("");
+          el("stObjs").hidden = true;
+        } else ask(a);
+      });
+    });
+
+    document.querySelectorAll("#studio .st-tab[data-tab]").forEach((t) => {
+      t.addEventListener("click", () => {
+        document.querySelectorAll("#studio .st-tab[data-tab]").forEach((n) => n.classList.remove("on"));
+        t.classList.add("on");
+        document.querySelectorAll("#studio .st-panel").forEach((p) =>
+          p.classList.toggle("on", p.dataset.panel === t.dataset.tab));
+      });
+    });
+    el("stPlus").addEventListener("click", () =>
+      toast("More tools land here — crop, straighten, background blur.", 2600));
+
+    const sliders = { sBright: "bright", sContrast: "contrast", sSat: "sat",
+                      sWarm: "warm", sBlur: "blur", sFade: "fade", sVig: "vig" };
+    Object.entries(sliders).forEach(([id, key]) => {
+      const input = el(id);
+      input.addEventListener("input", () => {
+        tune[key] = Number(input.value);
+        input.parentElement.querySelector("i").textContent = input.value;
+        render();
+      });
+    });
+    el("stReset").addEventListener("click", () => {
+      Object.assign(tune, { bright: 100, contrast: 100, sat: 100, warm: 0, blur: 0, vig: 0, fade: 0 });
+      Object.entries(sliders).forEach(([id, key]) => {
+        el(id).value = tune[key];
+        el(id).parentElement.querySelector("i").textContent = String(tune[key]);
+      });
+      render();
+    });
+
+    el("stSave").addEventListener("click", () => {
+      const url = exportCanvas();
+      if (!url) return;
+      const a = document.createElement("a");
+      a.href = url; a.download = "aurora-" + Date.now() + ".jpg";
+      document.body.appendChild(a); a.click(); a.remove();
+    });
+    el("stSend").addEventListener("click", () => {
+      const url = exportCanvas();
+      if (!url) return;
+      state.pendingImage = url;
+      close();
+      toast("Image attached — ask Aurora about it.", 2400);
+    });
+
+    const stage = el("stStage");
+    ["dragenter", "dragover"].forEach((ev) => stage.addEventListener(ev, (e) => {
+      e.preventDefault(); stage.classList.add("drag");
+    }));
+    ["dragleave", "drop"].forEach((ev) => stage.addEventListener(ev, (e) => {
+      e.preventDefault(); stage.classList.remove("drag");
+    }));
+    stage.addEventListener("drop", (e) => {
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f && f.type.startsWith("image/")) load(f, f.name);
+    });
+
+    window.addEventListener("resize", () => { if (source) render(); });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && document.body.classList.contains("studio-open")) close();
+    });
+  }
+
+  return { wire, open, close, load, command,
+           hasImage: () => !!source,
+           isOpen: () => document.body.classList.contains("studio-open") };
+})();
+
+const Speech = (() => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null, finalText = "", silenceTimer = null, recLang = "";
+  let wantListening = false, paused = false;
+  let lastInterim = "";
+  let lastSent = "", lastSentAt = 0;
+  const supported = !!SR;
+
+  /* How long to wait after the last word before treating a turn as finished.
+     A flat second cuts people off constantly: an ordinary pause while choosing
+     a word runs well past it, and the half-sentence gets answered. The wait
+     stretches when the phrase is plainly unfinished — a trailing conjunction,
+     preposition or comma — and when only a word or two has been heard. */
+  const HANG_BASE = 1800, HANG_UNFINISHED = 3200, HANG_SHORT = 2600;
+  const TRAILING = new RegExp("\\b(a|an|and|or|but|so|if|is|are|was|were|the|to|of|for|" +
+    "with|my|our|your|his|her|their|its|i|it|that|this|these|those|about|like|from|" +
+    "then|than|as|at|in|on|by|do|does|did|can|could|should|would|will|shall|may|" +
+    "might|have|has|had|because|when|while|who|whom|whose|which|what|how|why|" +
+    "very|really|just|some|any|no|not)$", "i");
+
+  function endpointDelay(text) {
+    const t = (text || "").trim();
+    if (!t) return HANG_BASE;
+    if (/[,;:\u2014\u2013-]$/.test(t) || TRAILING.test(t)) return HANG_UNFINISHED;
+    if (t.split(/\s+/).length <= 2) return HANG_SHORT;
+    return HANG_BASE;
+  }
+
+  /* Commit whatever has been heard. Chrome delivers the final version of
+     whatever was still interim a moment AFTER the turn is submitted; letting
+     those land would append the same words to a freshly cleared buffer and
+     send — and have Aurora answer — the identical question twice. abort()
+     throws that tail away, and the dedupe window catches whatever slips past
+     a recogniser restart. */
+  // Voice entry to the studio: "open the image studio", "find the mouse in
+  // this photo". The find phrasings carry their own target, so they open the
+  // panel AND run the search rather than becoming a chat message.
+  const STUDIO_OPEN = /\b(open|show|launch|start)\b.{0,12}\b(image studio|photo studio|studio|image editor|photo editor)\b/i;
+  const STUDIO_FIND = /\b(find|locate|spot|point out|highlight|where is|where'?s)\b\s+(.+?)\s*\b(in|on)\b\s+(this|the)\s+(image|photo|picture|pic|frame)\b/i;
+
+  function commit() {
+    const utterance = (finalText + " " + lastInterim).replace(/\s+/g, " ").trim();
+    finalText = ""; lastInterim = "";
+    if (utterance.length < 2) return;
+
+    const findHit = STUDIO_FIND.exec(utterance);
+    if (findHit || STUDIO_OPEN.test(utterance)) {
+      if (rec) { try { rec.abort(); } catch (_) {} }
+      if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
+      Studio.open();
+      if (findHit) {
+        const target = findHit[2].trim();
+        const box = document.getElementById("stFind");
+        if (box) box.value = target;
+        setTimeout(() => document.getElementById("stFindBtn").click(), 260);
+      }
+      return;
+    }
+
+    // With the studio open, speech drives the panel. Anything that is not a
+    // command falls through untouched and becomes a normal question, so you
+    // can still just talk to Aurora about the picture.
+    if (Studio.isOpen()) {
+      let reply = null;
+      try { reply = Studio.command(utterance); } catch (_) { reply = null; }
+      if (reply !== null) {                       // null means "not a command"
+        if (rec) { try { rec.abort(); } catch (_) {} }
+        if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
+        if (typeof reply === "string") {
+          if (state.ttsEnabled) speak(reply); else toast(reply, 2000);
+        }
+        return;
+      }
+    }
+
+    if (rec) { try { rec.abort(); } catch (_) {} }
+
+    const now = Date.now();
+    if (state.busy || state.status === "SPEAKING"
+        || (utterance === lastSent && now - lastSentAt < 4000)) {
+      // Discarded: drop the interim bubble so it cannot be mistaken for a
+      // question that was actually asked.
+      if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
+      return;
+    }
+    lastSent = utterance; lastSentAt = now;
+    sendMessage(utterance);
+  }
+
+  function build() {
+    if (!SR) return null;
+    const r = new SR();
+    r.continuous = true; r.interimResults = true;
+    r.lang = recLang || navigator.language || "en-US"; r.maxAlternatives = 1;
+
+    r.onstart = () => { if (!state.busy && state.status !== "SPEAKING") setStatus("LISTENING..."); };
+
+    r.onresult = (ev) => {
+      // Never transcribe Aurora's own voice coming back through the speakers,
+      // and never start a second turn on top of one already in flight.
+      if (state.busy || state.status === "SPEAKING") { finalText = ""; lastInterim = ""; return; }
+
+      let interim = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const chunk = ev.results[i][0].transcript;
+        if (ev.results[i].isFinal) finalText += chunk + " "; else interim += chunk;
+      }
+      lastInterim = interim;
+      const shown = (finalText + interim).trim();
+      if (shown) {
+        ignite();                       // speech detected: leave the launch lens
+        if (!liveBubble) liveBubble = renderUser(shown, true);
+        else { liveBubble.bubble.textContent = shown; scrollDown(); }
+      }
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(commit, endpointDelay(shown));
+    };
+
+    r.onerror = (ev) => {
+      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+        wantListening = false; setStatus("IDLE");
+        toast("Microphone blocked — use the keyboard button to type.", 4200);
+      }
+    };
+
+    r.onend = () => {
+      if (wantListening && !paused) {
+        try { r.start(); } catch (_) { setTimeout(() => { try { r.start(); } catch (_) {} }, 320); }
+      } else if (state.status === "LISTENING...") setStatus("IDLE");
+    };
+    return r;
+  }
+
+  function start() {
+    if (!supported) return false;
+    if (!rec) rec = build();
+    wantListening = true; paused = false;
+    try { rec.start(); } catch (_) {}
+    return true;
+  }
+  function stop() {
+    wantListening = false; clearTimeout(silenceTimer); finalText = ""; lastInterim = "";
+    if (rec) { try { rec.stop(); } catch (_) {} }
+    if (state.status === "LISTENING...") setStatus("IDLE");
+  }
+  function pause() {
+    paused = true; clearTimeout(silenceTimer);
+    finalText = ""; lastInterim = "";
+    // abort(), not stop(): stop() flushes the audio still in the recogniser as
+    // final results, which arrive while Aurora is answering and queue up a
+    // duplicate turn the moment listening resumes.
+    if (rec) { try { rec.abort(); } catch (_) {} }
+  }
+  function resume() {
+    if (!wantListening) { if (state.status !== "SPEAKING") setStatus("IDLE"); return; }
+    paused = false; finalText = ""; lastInterim = "";
+    clearTimeout(silenceTimer);
+    if (!rec) rec = build();
+    try { rec.start(); } catch (_) { setTimeout(() => { try { rec.start(); } catch (_) {} }, 300); }
+  }
+
+  /** Switching language needs a fresh recogniser; the old one keeps its lang. */
+  function setLang(lang) {
+    if (!lang || lang === recLang) return;
+    recLang = lang;
+    const was = wantListening;
+    if (rec) { try { rec.abort(); } catch (_) {} }
+    rec = null;
+    if (was) start();
+  }
+
+  return { start, stop, pause, resume, setLang, supported, isListening: () => wantListening };
+})();
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   9.  Voice output
+   ═══════════════════════════════════════════════════════════════════════ */
+
+const ttsAudio = new window.Audio();
+ttsAudio.preload = "auto";
+
+const PREMIUM_VOICES = [
+  "Google US English (Natural)", "Microsoft Jenny Online (Natural)",
+  "Microsoft Aria Online (Natural)", "Samantha (Enhanced)", "Ava (Premium)",
+  "Google US English", "Samantha", "Ava", "Serena", "Allison", "Microsoft Aria"
+];
+
+let cachedVoice = null;
+function pickVoice() {
+  if (cachedVoice) return cachedVoice;
+  const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+  if (!voices.length) return null;
+  for (const name of PREMIUM_VOICES) {
+    const v = voices.find((vo) => vo.name === name) || voices.find((vo) => vo.name.indexOf(name) !== -1);
+    if (v) { cachedVoice = v; return v; }
+  }
+  cachedVoice = voices.find((v) => v.localService === false && /^en/.test(v.lang || ""))
+             || voices.find((v) => /^en/.test(v.lang || "")) || voices[0];
+  return cachedVoice;
+}
+if (window.speechSynthesis) {
+  window.speechSynthesis.onvoiceschanged = () => { cachedVoice = null; pickVoice(); };
+}
+
+function afterSpeaking() { setStatus("IDLE"); Speech.resume(); }
+
+function browserSpeak(text) {
+  if (!window.speechSynthesis) { afterSpeaking(); return; }
+  try { window.speechSynthesis.cancel(); } catch (_) {}
+  const utter = new SpeechSynthesisUtterance(text);
+  const v = pickVoice();
+  if (v) { utter.voice = v; utter.lang = v.lang; }
+  utter.rate = 1.02;      // tuned cadence: mechanical monotone lives at 1.0
+  utter.pitch = 0.98;
+  utter.volume = 1;
+  utter.onend = afterSpeaking; utter.onerror = afterSpeaking;
+  window.speechSynthesis.speak(utter);
+}
+
+function speakingEngine(label) {
+  const el = $("mVoice");
+  if (!el) return;
+  el.textContent = label;
+  el.style.color = label === "neural" ? "#a1a1aa" : "#fbbf24";
+}
+
+function ttsUrl(text) {
+  return API + "/api/tts?text=" + encodeURIComponent(text) +
+         (state.voice ? "&voice=" + encodeURIComponent(state.voice) : "");
+}
+
+/* Neural synthesis costs ~1-2s of network round trip no matter how short the
+   text is, so the only way to make speech feel instant is to start it before
+   the reply has finished arriving. VoiceQueue accepts sentences as the model
+   emits them, begins downloading each immediately (browsers fetch in
+   parallel), and plays them back in order. By the time the text has finished
+   rendering the first clip is usually buffered and starts with no wait. */
+const VoiceQueue = (() => {
+  let items = [];          // { text, audio, played }
+  let playing = false;
+  let closed = true;
+  let idle = null;         // resolve for whoever awaits completion
+  /* Every reset starts a new generation. A pump left awaiting the previous
+     reply's clip resumes when reset() clears that clip's src (which fires
+     onerror), and without this token it would carry on draining the NEW
+     turn's queue alongside the current pump — two players, one queue, every
+     sentence spoken twice. */
+  let gen = 0;
+
+  function reset() {
+    gen++;
+    items.forEach((it) => { try { it.audio.pause(); it.audio.src = ""; } catch (_) {} });
+    items = []; playing = false; closed = true;
+    if (idle) { const f = idle; idle = null; f(); }
+  }
+
+  function open() {
+    reset();
+    closed = false;
+    return new Promise((res) => { idle = res; });
+  }
+
+  /** Queue a sentence and start fetching it right away. */
+  function push(text) {
+    const t = (text || "").trim();
+    if (!t || closed) return;
+    const a = new window.Audio();
+    a.preload = "auto";
+    a.src = ttsUrl(t);          // download begins now, in parallel
+    items.push({ text: t, audio: a, played: false });
+    pump();
+  }
+
+  function close() { closed = true; pump(); }
+
+  async function pump() {
+    if (playing) return;
+    const mine = gen;
+    const next = items.find((it) => !it.played);
+    if (!next) {
+      if (closed && idle) { const f = idle; idle = null; f(); }
+      return;
+    }
+    playing = true;
+    next.played = true;
+    const stale = () => mine !== gen;
+    try {
+      await Audio.ensureContext();
+      if (stale()) return;
+      Audio.attachElement(next.audio);
+      try {
+        await next.audio.play();
+      } catch (first) {
+        // A rejected play() does not always mean playback never began — Chrome
+        // rejects with AbortError when a load interrupts it while the clip runs
+        // on regardless. Retrying then speaks the sentence a second time on top
+        // of itself, so only retry a clip that is genuinely still at a
+        // standstill (a cold Edge connection can stall the very first one).
+        if (next.audio.paused && !next.audio.currentTime) {
+          await new Promise((r) => setTimeout(r, 160));
+          if (stale()) return;
+          next.audio.load();
+          await next.audio.play();   // a second failure falls through to the
+        }                            // browser voice below
+      }
+      speakingEngine("neural");
+      await new Promise((done) => {
+        // A very short clip can finish before this listener is attached, and
+        // then 'ended' never arrives and the queue waits for ever.
+        if (next.audio.ended || stale()) return done();
+        next.audio.onended = done; next.audio.onerror = done;
+      });
+    } catch (err) {
+      if (stale()) return;
+      console.warn("[tts] clip failed:", err);
+      // Fall back for this clip only, so one failure does not mute the reply.
+      speakingEngine("browser");
+      await new Promise((done) => {
+        if (!window.speechSynthesis) return done();
+        const u = new SpeechSynthesisUtterance(next.text);
+        const v = pickVoice();
+        if (v) { u.voice = v; u.lang = v.lang; }
+        u.rate = 1.02; u.pitch = 0.98;
+        u.onend = done; u.onerror = done;
+        window.speechSynthesis.speak(u);
+      });
+    } finally {
+      // Must run on every exit, or a retired generation leaves the queue
+      // flagged as playing and nothing ever starts again.
+      playing = false;
+    }
+    if (!stale()) pump();
+  }
+
+  return { open, push, close, reset, isActive: () => !closed || playing };
+})();
+
+/** Split on sentence boundaries, merging fragments too short to be worth a trip. */
+function sentencesOf(text) {
+  const raw = (text.match(/[^.!?…]+[.!?…]+["')\]]*\s*|[^.!?…]+$/g) || [text]);
+  const out = [];
+  for (const piece of raw) {
+    const p = piece.trim();
+    if (!p) continue;
+    if (out.length && out[out.length - 1].length < 28) out[out.length - 1] += " " + p;
+    else out.push(p);
+  }
+  // Split a long opening sentence so the first request is short and starts sooner.
+  if (out.length && out[0].length > 70) {
+    const m = out[0].match(/^[\s\S]{18,}?[,;:—–]\s/);
+    if (m) out.splice(0, 1, m[0].trim(), out[0].slice(m[0].length).trim());
+  }
+  return out.filter(Boolean);
+}
+
+async function speak(text) {
+  if (!state.ttsEnabled || !text) {
+    setStatus(Speech.isListening() ? "LISTENING..." : "IDLE"); Speech.resume(); return;
+  }
+  Speech.pause();
+  setStatus("SPEAKING");
+  const done = VoiceQueue.open();
+  sentencesOf(text).forEach((sn) => VoiceQueue.push(sn));
+  VoiceQueue.close();
+  await done;
+  afterSpeaking();
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   10. Camera
+   ═══════════════════════════════════════════════════════════════════════ */
+
+const Camera = (() => {
+  const video = $("pipVideo"), pip = $("pip"), led = $("camLed");
+  const off = document.createElement("canvas");
+  off.width = 1280; off.height = 720;
+  const octx = off.getContext("2d", { willReadFrequently: true });
+  const probe = document.createElement("canvas");
+  probe.width = 32; probe.height = 18;
+  const pctx = probe.getContext("2d", { willReadFrequently: true });
+  let stream = null;
+
+  function dock() {
+    pip.style.left = Math.max(12, window.innerWidth - pip.offsetWidth - 12) + "px";
+    pip.style.top = "78px";
+  }
+
+  async function open() {
+    if (stream) return true;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast("Camera is not available in this browser."); return false;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } } });
+    } catch (err) { toast("Camera permission denied."); return false; }
+    video.srcObject = stream;
+    try { await video.play(); } catch (_) {}
+    for (let i = 0; i < 40 && (video.readyState < 2 || !video.videoWidth); i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    state.cameraOn = true;
+    led.classList.add("on"); dock(); pip.classList.add("on");
+    toast("Sensor active — tap the camera again to capture.", 3200);
+    return true;
+  }
+
+  function close() {
+    if (stream) stream.getTracks().forEach((tr) => tr.stop());
+    stream = null; video.srcObject = null;
+    state.cameraOn = false; state.pendingImage = null;
+    led.classList.remove("on"); pip.classList.remove("on");
+  }
+
+  /** Never returns a blind frame — a blank buffer is what makes models invent. */
+  function capture() {
+    if (!stream) return { ok: false, why: "The camera is not open." };
+    if (video.readyState < 2) return { ok: false, why: "The camera feed is still warming up." };
+    const sw = video.videoWidth, sh = video.videoHeight;
+    if (!sw || !sh) return { ok: false, why: "No frame is available from the sensor yet." };
+
+    const scale = Math.max(off.width / sw, off.height / sh);
+    const dw = sw * scale, dh = sh * scale;
+    octx.fillStyle = "#000"; octx.fillRect(0, 0, off.width, off.height);
+    octx.drawImage(video, (off.width - dw) / 2, (off.height - dh) / 2, dw, dh);
+
+    pctx.drawImage(off, 0, 0, probe.width, probe.height);
+    const px = pctx.getImageData(0, 0, probe.width, probe.height).data;
+    let sum = 0, sumSq = 0; const n = px.length / 4;
+    for (let i = 0; i < px.length; i += 4) {
+      const luma = .2126 * px[i] + .7152 * px[i + 1] + .0722 * px[i + 2];
+      sum += luma; sumSq += luma * luma;
+    }
+    const mean = sum / n, variance = Math.max(0, sumSq / n - mean * mean);
+    if (mean < 8) return { ok: false, why: "That frame is almost black — too dark to read." };
+    if (variance < 6) return { ok: false, why: "That frame is blank — nothing distinguishable in view." };
+
+    const base64 = off.toDataURL("image/jpeg", .85).split(",")[1];
+    if (!base64 || base64.length < 800) return { ok: false, why: "The frame failed to encode." };
+
+    const sh_ = $("shutter");
+    sh_.classList.remove("flash"); void sh_.offsetWidth; sh_.classList.add("flash");
+    return { ok: true, base64 };
+  }
+
+  let drag = null;
+  pip.addEventListener("pointerdown", (e) => {
+    const r = pip.getBoundingClientRect();
+    drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+    pip.classList.add("dragging"); pip.setPointerCapture(e.pointerId);
+  });
+  pip.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const w = pip.offsetWidth, h = pip.offsetHeight;
+    pip.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, e.clientX - drag.dx)) + "px";
+    pip.style.top = Math.max(8, Math.min(window.innerHeight - h - 8, e.clientY - drag.dy)) + "px";
+  });
+  const endDrag = (e) => {
+    if (!drag) return;
+    drag = null; pip.classList.remove("dragging");
+    try { pip.releasePointerCapture(e.pointerId); } catch (_) {}
+  };
+  pip.addEventListener("pointerup", endDrag);
+  pip.addEventListener("pointercancel", endDrag);
+  window.addEventListener("resize", () => { if (stream) dock(); });
+
+  return { open, close, capture, isOpen: () => !!stream };
+})();
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   11. Controls
+   ═══════════════════════════════════════════════════════════════════════ */
+
+const SPK_ON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
+const SPK_OFF = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
+
+function paintSpeaker() {
+  $("speakerIcon").innerHTML = state.ttsEnabled ? SPK_ON : SPK_OFF;
+  $("speakerBtn").classList.toggle("text-zinc-500", !state.ttsEnabled);
+  $("speakerBtn").classList.toggle("text-zinc-200", state.ttsEnabled);
+}
+
+$("speakerBtn").addEventListener("click", async () => {
+  await unlock();
+  state.ttsEnabled = !state.ttsEnabled;
+  paintSpeaker();
+  if (!state.ttsEnabled) {
+    try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch (_) {}
+    try { ttsAudio.pause(); ttsAudio.currentTime = 0; } catch (_) {}
+    if (state.status === "SPEAKING") afterSpeaking();
+  }
+  toast(state.ttsEnabled ? "Voice output on" : "Voice output muted", 1600);
+});
+
+let holdTimer = null, held = false;
+const camBtn = $("cameraBtn");
+camBtn.addEventListener("pointerdown", () => {
+  held = false;
+  holdTimer = setTimeout(() => {
+    held = true;
+    if (Camera.isOpen()) { Camera.close(); toast("Sensor off", 1500); }
+  }, 620);
+});
+["pointerup", "pointerleave", "pointercancel"].forEach((e) =>
+  camBtn.addEventListener(e, () => clearTimeout(holdTimer)));
+
+camBtn.addEventListener("click", async () => {
+  if (held) { held = false; return; }
+  await unlock();
+  if (!Camera.isOpen()) { await Camera.open(); return; }
+  const shot = Camera.capture();
+  if (!shot.ok) { toast(shot.why, 3200); return; }
+  state.pendingImage = shot.base64;
+  ignite();
+  if (Speech.isListening()) toast("Frame captured — now say what to look at.", 2800);
+  else sendMessage("What do you see in this camera frame?");
+});
+
+// ── Document ingestion ──────────────────────────────────────────────────
+function attachFile(file) {
+  if (!file) return;
+  ignite();
+  state.pendingFile = file;
+  const kb = file.size < 1024 * 1024
+    ? Math.max(1, Math.round(file.size / 1024)) + " KB"
+    : (file.size / 1048576).toFixed(1) + " MB";
+  Vessel.show(file.name, "SCANNING · " + kb);
+  const drawer = $("drawer");
+  if (!drawer.classList.contains("open")) {
+    drawer.classList.add("open");
+    document.body.classList.add("drawer-open");
+    setTimeout(() => $("typeInput").focus(), 240);
+  }
+  $("typeInput").placeholder = "Ask about " + file.name + "…";
+}
+
+$("uploadBtn").addEventListener("click", async () => { await unlock(); $("fileInput").click(); });
+$("fileInput").addEventListener("change", (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (f) attachFile(f);
+  e.target.value = "";
+});
+
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => {
+  e.preventDefault(); dragDepth++; $("dropVeil").classList.add("on");
+});
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("dragleave", (e) => {
+  e.preventDefault(); dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) $("dropVeil").classList.remove("on");
+});
+window.addEventListener("drop", (e) => {
+  e.preventDefault(); dragDepth = 0; $("dropVeil").classList.remove("on");
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) attachFile(f);
+});
+
+// ── Keyboard drawer ─────────────────────────────────────────────────────
+const drawer = $("drawer");
+$("keyboardBtn").addEventListener("click", async () => {
+  await unlock();
+  const open = drawer.classList.toggle("open");
+  document.body.classList.toggle("drawer-open", open);
+  $("keyboardBtn").classList.toggle("text-white", open);
+  if (open) setTimeout(() => $("typeInput").focus(), 240); else $("typeInput").blur();
+});
+
+$("typeForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await unlock();
+  const input = $("typeInput");
+  const text = input.value.trim();
+  if (!text && !state.pendingImage && !state.pendingFile) return;
+  input.value = "";
+  input.placeholder = "Type a message…";
+  sendMessage(text);
+});
+
+$("expandBtn").addEventListener("click", async () => {
+  try {
+    if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+    else await document.exitFullscreen();
+  } catch (_) { toast("Fullscreen is not available here."); }
+});
+
+$("sbRules").addEventListener("click", () => {
+  closeSidebar();
+  $("rulesPanel").classList.remove("hidden");
+  loadRules();
+});
+$("closeRules").addEventListener("click", () => $("rulesPanel").classList.add("hidden"));
+
+/* Cut Aurora off mid-sentence. Every real voice assistant lets you do this,
+   and without it a long answer has to be sat through — which is the fastest
+   way to stop using voice at all. The mic is not left open during playback
+   (that is the echo loop), so the interruption is a deliberate gesture:
+   the status chip, Escape, or the spacebar when you are not typing. */
+function stopSpeaking(why) {
+  if (!isSpeaking()) return false;
+  VoiceQueue.reset();
+  try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch (_) {}
+  setStatus("IDLE");
+  Speech.resume();
+  if (why) toast(why, 1400);
+  return true;
+}
+
+function isSpeaking() {
+  if (state.status === "SPEAKING") return true;
+  try { return !!(window.speechSynthesis && window.speechSynthesis.speaking); }
+  catch (_) { return false; }
+}
+
+$("statusChip").addEventListener("click", async () => {
+  // While she is talking, the chip is a stop button — that is what a person
+  // reaches for first.
+  if (stopSpeaking("Stopped")) return;
+  await unlock();
+  if (Speech.isListening()) { Speech.stop(); Audio.stopMic(); toast("Microphone off", 1500); }
+  else await startVoice();
+});
+
+document.addEventListener("keydown", (e) => {
+  const typing = /^(INPUT|TEXTAREA)$/.test((e.target && e.target.tagName) || "")
+    || (e.target && e.target.isContentEditable);
+  if (e.key === "Escape" && !Studio.isOpen()) { stopSpeaking("Stopped"); return; }
+  if (e.code === "Space" && !typing && isSpeaking()) {
+    e.preventDefault();
+    stopSpeaking("Stopped");
+  }
+});
+
+// Tapping the visualiser also stops her — the largest target on the screen.
+(function tapToStop() {
+  const stage = $("viz") || document.querySelector("canvas");
+  if (stage) stage.addEventListener("click", () => stopSpeaking("Stopped"));
+})();
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   12. Boot
+   ═══════════════════════════════════════════════════════════════════════ */
+
+async function startVoice() {
+  const micOk = await Audio.startMic();
+  if (!micOk) { toast("Microphone unavailable — tap the keyboard to type.", 3600); return false; }
+  if (!Speech.supported) { toast("Speech recognition needs Chrome, Edge or Safari. Use the keyboard.", 4200); return false; }
+  Speech.start();
+  setStatus("LISTENING...");
+  return true;
+}
+
+async function unlock() {
+  if (state.audioUnlocked) return;
+  state.audioUnlocked = true;
+  await Audio.ensureContext();
+  if (window.speechSynthesis) { try { window.speechSynthesis.getVoices(); } catch (_) {} }
+  // Honour the preference: with auto-listen off the mic stays closed until the
+  // status chip is tapped. Previously this setting did nothing at all.
+  if (prefs.autoListen) await startVoice();
+}
+
+// First interaction of any kind leaves the hero lens and reveals the chrome.
+/* Not `once`: New Session returns to the launch state, and with a one-shot
+   listener there was nothing left to leave it again — the dock is hidden at
+   launch, so the app became unreachable. Both calls are idempotent. */
+["pointerdown", "keydown", "touchstart"].forEach((evt) => {
+  window.addEventListener(evt, () => { ignite(); unlock(); }, { passive: true });
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch (_) {}
+    try { ttsAudio.pause(); } catch (_) {}
+  }
+});
+window.addEventListener("beforeunload", () => { Camera.close(); Audio.stopMic(); });
+
+/* Edge opens a fresh socket to Microsoft per utterance; the first one after a
+   cold start costs ~3s. Warming the path at boot means the first real reply
+   speaks in ~600ms like every subsequent one. */
+(function prewarmVoice() {
+  setTimeout(() => {
+    fetch(API + "/api/tts?text=hello")
+      .then((r) => r.body && r.body.getReader().read().then((x) => x))
+      .catch(() => {});
+  }, 600);
+})();
+
+applyPrefs();
+Studio.wire();
+paintSpeaker();
+setStatus("IDLE");
+Viz.start();
+loadExperts();
+loadModels();
+loadHealth();
+loadRules();
+loadSessions();
+</script>
+</body>
+</html>
