@@ -179,11 +179,11 @@
 
   /* ── Image Studio ─────────────────────────────────────────────────────── */
   #studioScrim {
-    position: fixed; inset: 0; z-index: 58; opacity: 0; visibility: hidden;
+    position: fixed; inset: 0; z-index: 58; opacity: 0; visibility: hidden; pointer-events: none;
     background: rgba(4,5,8,.55); backdrop-filter: blur(3px);
     transition: opacity 340ms ease, visibility 0s linear 340ms;
   }
-  body.studio-open #studioScrim { opacity: 1; visibility: visible; transition-delay: 0s; }
+  body.studio-open #studioScrim { opacity: 1; visibility: visible; transition-delay: 0s; pointer-events: auto; }
 
   #studio {
     position: fixed; z-index: 59; right: 14px; bottom: 14px; top: 14px;
@@ -197,12 +197,14 @@
     border: 1px solid rgba(255,255,255,.10);
     box-shadow: 0 28px 80px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.10);
     transform: translateX(22px) scale(.985); opacity: 0; visibility: hidden;
+    pointer-events: none;
     transition: opacity 360ms cubic-bezier(.22,1,.36,1),
                 transform 360ms cubic-bezier(.22,1,.36,1),
                 visibility 0s linear 360ms;
   }
   body.studio-open #studio {
     opacity: 1; visibility: visible; transform: none; transition-delay: 0s;
+    pointer-events: auto;
   }
   .st-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
   .st-title { font-size: 15px; font-weight: 650; color: var(--ink, #e9e9ee); letter-spacing: .01em; }
@@ -246,14 +248,14 @@
              overflow: hidden; }
 
   #noteScrim { position: fixed; inset: 0; z-index: 64; background: rgba(4,5,8,.6);
-               backdrop-filter: blur(3px); opacity: 0; visibility: hidden;
+               backdrop-filter: blur(3px); opacity: 0; visibility: hidden; pointer-events: none;
                transition: opacity 280ms ease, visibility 0s linear 280ms; }
-  body.note-open #noteScrim { opacity: 1; visibility: visible; transition-delay: 0s; }
+  body.note-open #noteScrim { opacity: 1; visibility: visible; transition-delay: 0s; pointer-events: auto; }
   #noteSheet { position: fixed; z-index: 65; left: 50%; top: 50%;
                transform: translate(-50%, -48%) scale(.98);
                width: min(680px, calc(100vw - 40px)); max-height: 82vh;
                display: flex; flex-direction: column; gap: 12px; padding: 18px;
-               border-radius: 22px; opacity: 0; visibility: hidden;
+               border-radius: 22px; opacity: 0; visibility: hidden; pointer-events: none;
                background: var(--glass-bg, rgba(20,21,26,.80));
                backdrop-filter: blur(42px) saturate(200%);
                border: 1px solid rgba(255,255,255,.10);
@@ -263,7 +265,7 @@
                            visibility 0s linear 300ms; }
   body.note-open #noteSheet { opacity: 1; visibility: visible;
                               transform: translate(-50%, -50%) scale(1);
-                              transition-delay: 0s; }
+                              transition-delay: 0s; pointer-events: auto; }
   #noteBody { flex: 1; overflow-y: auto; white-space: pre-wrap;
               font: 12.5px/1.62 ui-monospace, SFMono-Regular, Menlo, monospace;
               color: var(--ink, #dcdce4); background: rgba(255,255,255,.035);
@@ -274,18 +276,48 @@
   .note-sub { font-size: 11px; color: #7c7c86; margin-top: 2px; }
   .note-acts { display: flex; gap: 7px; align-items: center; }
 
+  /* ── Music player ─────────────────────────────────────────────────────── */
+  .mu-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 14px 12px;
+             border-radius: 16px; background: rgba(255,255,255,.04);
+             border: 1px solid rgba(255,255,255,.08); }
+  .mu-top { display: flex; gap: 14px; align-items: center; }
+  .mu-art { width: 112px; height: 112px; border-radius: 12px; object-fit: cover; flex: none;
+            background: rgba(255,255,255,.06); box-shadow: 0 10px 30px rgba(0,0,0,.45); }
+  .mu-meta { flex: 1; min-width: 0; }
+  .mu-title { font-size: 17px; font-weight: 680; color: var(--ink, #f0f0f5); line-height: 1.25;
+              display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .mu-artist { font-size: 13px; color: #a9a9b4; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mu-source { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: #6f8f86; margin-top: 8px; }
+  .mu-bar { position: relative; height: 5px; border-radius: 99px; background: rgba(255,255,255,.12); cursor: pointer; }
+  .mu-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 99px;
+             background: linear-gradient(90deg, #7defcb, #42c9a6); transition: width .25s linear; }
+  .mu-times { display: flex; justify-content: space-between; font-size: 10.5px; color: #7a7a85;
+              font-variant-numeric: tabular-nums; margin-top: -4px; }
+  .mu-ctl { display: flex; align-items: center; justify-content: center; gap: 18px; }
+  .mu-btn { width: 40px; height: 40px; border-radius: 999px; display: flex; align-items: center;
+            justify-content: center; color: #d8d8e0; background: rgba(255,255,255,.06);
+            border: 1px solid rgba(255,255,255,.08); }
+  .mu-btn:hover { background: rgba(255,255,255,.11); }
+  .mu-main { width: 54px; height: 54px; color: #06251e; background: linear-gradient(180deg,#7defcb,#42c9a6);
+             border: 0; box-shadow: 0 8px 24px rgba(66,201,166,.35); }
+  .mu-links { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+  .mu-yt { width: 100%; aspect-ratio: 16 / 9; max-height: 150px; border: 0; border-radius: 12px; background: #000; flex: none; }
+  @media (max-width: 720px) { .mu-art { width: 84px; height: 84px; } .mu-title { font-size: 15px; } .mu-yt { max-height: 120px; } }
+
   /* ── Viewer dock ─────────────────────────────────────────────────────── */
-  #dock { position: fixed; z-index: 57; right: 14px; top: 76px; max-height: calc(100vh - 196px);
+  /* Below the expert rail and the telemetry strip (they end at ~105px), so a
+     playing video never covers the last two specialists. */
+  #dock { position: fixed; z-index: 57; right: 14px; top: 118px; max-height: calc(100vh - 236px);
           width: min(560px, calc(100vw - 28px)); display: flex; flex-direction: column;
           gap: 10px; padding: 12px 12px 12px; border-radius: 22px; overflow: hidden;
           background: var(--glass-bg, rgba(22,23,28,.74));
           backdrop-filter: blur(42px) saturate(215%); -webkit-backdrop-filter: blur(42px) saturate(215%);
           border: 1px solid rgba(255,255,255,.10);
           box-shadow: 0 28px 80px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.10);
-          transform: translateX(18px) scale(.985); opacity: 0; visibility: hidden;
+          transform: translateX(18px) scale(.985); opacity: 0; visibility: hidden; pointer-events: none;
           transition: opacity 320ms cubic-bezier(.22,1,.36,1), transform 320ms cubic-bezier(.22,1,.36,1),
                       visibility 0s linear 320ms; }
-  body.dock-open #dock { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+  body.dock-open #dock { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; pointer-events: auto; }
   .dock-head { display: flex; align-items: center; gap: 8px; }
   .dock-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; color: var(--ink, #e6e6ee);
                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2924,6 +2956,7 @@ $("menuBtn").addEventListener("click", openSidebar);
 $("scrim").addEventListener("click", closeSidebar);
 
 $("newSession").addEventListener("click", () => {
+  Dock.close();          // a new conversation should not inherit a playing video
   state.sessionId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())).replace(/-/g, "");
   state.burned = 0;
   state.pendingImage = null; state.pendingFile = null;
@@ -3124,6 +3157,7 @@ const Dock = (() => {
     el("dock").setAttribute("aria-hidden", "true");
     el("dockBody").innerHTML = "";
     queue = []; index = 0;
+    if (typeof Music !== "undefined") Music.close();
   }
   function head(title, link, linkLabel) {
     el("dockTitle").textContent = title || "";
@@ -3237,6 +3271,197 @@ const Dock = (() => {
     body.appendChild(card);
   }
 
+  /* ── Music: one player over two sources ────────────────────────────────
+     Full-length audio comes from YouTube when the owner allows off-site
+     playback. When they do not — most major-label music — the same card
+     plays Apple's 30-second preview instead, which is a plain audio file
+     and cannot be blocked. The person sees one player either way: artwork,
+     title, artist, progress, and the controls they expect.                   */
+  const Music = (() => {
+    let track = null, source = "none", ytQueue = [], ytIndex = 0;
+    let audio = null, links = {}, tick = 0, ytTime = { cur: 0, dur: 0, state: -1 };
+    let previewQueue = [], previewIndex = 0;
+
+    const fmt = (s) => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+
+    function paint() {
+      const cur = source === "preview" && audio ? audio.currentTime : ytTime.cur;
+      const dur = source === "preview" && audio ? (audio.duration || 30) : (ytTime.dur || track?.seconds || 0);
+      const bar = el("muFill"), t1 = el("muCur"), t2 = el("muDur");
+      if (bar) bar.style.width = (dur ? Math.min(100, cur / dur * 100) : 0) + "%";
+      if (t1) t1.textContent = fmt(cur);
+      if (t2) t2.textContent = fmt(dur);
+      const playing = source === "preview" ? (audio && !audio.paused) : ytTime.state === 1;
+      const pp = el("muPlay");
+      if (pp) pp.innerHTML = playing ? ICON_PAUSE : ICON_PLAY;
+      const badge = el("muSource");
+      if (badge) badge.textContent = source === "preview" ? "30-second preview" : source === "youtube" ? "Full track · YouTube" : "";
+    }
+
+    function stopAudio() {
+      if (audio) { try { audio.pause(); audio.src = ""; } catch (_) {} audio = null; }
+      clearInterval(tick); tick = 0;
+    }
+
+    function useYouTube(i) {
+      const frame = el("dockPlayer");
+      if (!frame || !ytQueue.length) return;
+      ytIndex = Math.max(0, Math.min(i, ytQueue.length - 1));
+      const item = ytQueue[ytIndex];
+      source = "youtube"; ytTime = { cur: 0, dur: 0, state: -1 };
+      frame.src = item.embed + "&origin=" + encodeURIComponent(location.origin);
+      el("dockOut").href = item.watch || item.url || "#";
+      paint();
+    }
+
+    /* Apple's preview: a plain <audio>, routed through the analyser so the
+       ribbon reacts to it like it does to Aurora's voice. */
+    function usePreview(i) {
+      stopAudio();
+      const q = previewQueue.length ? previewQueue : (track && track.preview ? [track] : []);
+      if (!q.length) return false;
+      previewIndex = Math.max(0, Math.min(i, q.length - 1));
+      const item = q[previewIndex];
+      source = "preview";
+      audio = new window.Audio(item.preview);
+      audio.crossOrigin = "anonymous";
+      audio.volume = state.voiceVolume == null ? 1 : state.voiceVolume;
+      try { Audio.attachElement(audio); } catch (_) {}
+      audio.addEventListener("ended", () => { if (previewIndex < q.length - 1) usePreview(previewIndex + 1); else paint(); });
+      audio.play().catch(() => {});
+      const frame = el("dockPlayer"); if (frame) frame.style.display = "none";
+      if (item.title) { el("muTitle").textContent = item.title; el("dockTitle").textContent = item.title; }
+      if (item.artist) el("muArtist").textContent = item.artist;
+      if (item.art) el("muArt").src = item.art;
+      tick = setInterval(paint, 250);
+      paint();
+      return true;
+    }
+
+    /* Called by the dock's YouTube error listener when the pool runs out. */
+    function youtubeExhausted() {
+      if (source === "preview") return true;
+      if (usePreview(0)) {
+        toast("Full track is blocked here — playing the 30-second preview.", 3200);
+        return true;
+      }
+      return false;
+    }
+    function youtubeInfo(msg) {
+      if (source !== "youtube") return;
+      const info = msg.info || {};
+      if (typeof info.currentTime === "number") ytTime.cur = info.currentTime;
+      if (typeof info.duration === "number" && info.duration) ytTime.dur = info.duration;
+      if (typeof info.playerState === "number") ytTime.state = info.playerState;
+      paint();
+    }
+    function youtubeState(n) { if (source === "youtube") { ytTime.state = n; paint(); } }
+
+    function ytCmd(func, args) {
+      const f = el("dockPlayer");
+      if (f && f.contentWindow) f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: args || [] }), "*");
+    }
+
+    function control(cmd) {
+      if (source === "preview" && audio) {
+        if (cmd === "play") audio.play().catch(() => {});
+        else if (cmd === "pause") audio.pause();
+        else if (cmd === "toggle") { audio.paused ? audio.play().catch(() => {}) : audio.pause(); }
+        else if (cmd === "next") usePreview(previewIndex + 1);
+        else if (cmd === "previous") usePreview(previewIndex - 1);
+        paint(); return;
+      }
+      if (cmd === "play") ytCmd("playVideo");
+      else if (cmd === "pause") ytCmd("pauseVideo");
+      else if (cmd === "toggle") ytCmd(ytTime.state === 1 ? "pauseVideo" : "playVideo");
+      else if (cmd === "next") useYouTube((ytIndex + 1) % ytQueue.length);
+      else if (cmd === "previous") useYouTube((ytIndex - 1 + ytQueue.length) % ytQueue.length);
+    }
+    function volume(v) {
+      if (audio) audio.volume = v;
+      ytCmd("setVolume", [Math.round(v * 100)]);
+    }
+    function seek(frac) {
+      if (source === "preview" && audio && audio.duration) audio.currentTime = frac * audio.duration;
+      else if (ytTime.dur) ytCmd("seekTo", [frac * ytTime.dur, true]);
+    }
+
+    function show(view) {
+      stopAudio();
+      track = view.track || null;
+      links = view.links || {};
+      ytQueue = view.results || []; ytIndex = 0;
+      previewQueue = (track && track.queue) || [];
+      source = "none";
+
+      open();
+      head(track ? track.title : (view.query || "Music"), null);
+      const body = el("dockBody");
+      body.innerHTML = "";
+      const card = document.createElement("div");
+      card.className = "mu-card";
+      card.innerHTML =
+        '<div class="mu-top">'
+        + '<img id="muArt" class="mu-art" alt="" src="' + escapeHtml((track && track.art) || (ytQueue[0] && ytQueue[0].thumb) || "") + '">'
+        + '<div class="mu-meta">'
+        + '<div id="muTitle" class="mu-title">' + escapeHtml((track && track.title) || view.query || "") + "</div>"
+        + '<div id="muArtist" class="mu-artist">' + escapeHtml((track && track.artist) || "") + "</div>"
+        + '<div id="muSource" class="mu-source"></div>'
+        + "</div></div>"
+        + '<div class="mu-bar" id="muBar"><div class="mu-fill" id="muFill"></div></div>'
+        + '<div class="mu-times"><span id="muCur">0:00</span><span id="muDur">' + fmt(track ? track.seconds : 0) + "</span></div>"
+        + '<div class="mu-ctl">'
+        + '<button class="mu-btn press" data-mu="previous" aria-label="Previous">' + ICON_PREV + "</button>"
+        + '<button class="mu-btn mu-main press" id="muPlay" data-mu="toggle" aria-label="Play or pause">' + ICON_PAUSE + "</button>"
+        + '<button class="mu-btn press" data-mu="next" aria-label="Next">' + ICON_NEXT + "</button>"
+        + "</div>"
+        + '<div class="mu-links">'
+        + (links.spotify ? '<a class="st-chip press" target="_blank" rel="noopener" href="' + escapeHtml(links.spotify) + '">Spotify</a>' : "")
+        + (links.apple ? '<a class="st-chip press" target="_blank" rel="noopener" href="' + escapeHtml(links.apple) + '">Apple Music</a>' : "")
+        + (links.ytmusic ? '<a class="st-chip press" target="_blank" rel="noopener" href="' + escapeHtml(links.ytmusic) + '">YouTube Music</a>' : "")
+        + "</div>";
+      body.appendChild(card);
+
+      // The YouTube player stays visible but small: that is YouTube's rule
+      // for embeds, and it doubles as the "this is the source" indicator.
+      const frame = document.createElement("iframe");
+      frame.id = "dockPlayer"; frame.className = "mu-yt";
+      frame.allow = "autoplay; encrypted-media";
+      frame.referrerPolicy = "strict-origin-when-cross-origin";
+      frame.addEventListener("load", () => {
+        try { frame.contentWindow.postMessage(JSON.stringify({ event: "listening", id: "aurora" }), "*"); } catch (_) {}
+      });
+      body.appendChild(frame);
+
+      card.querySelectorAll("[data-mu]").forEach((b) => b.addEventListener("click", () => control(b.dataset.mu)));
+      el("muBar").addEventListener("click", (e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        seek(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)));
+      });
+
+      if (ytQueue.length) useYouTube(0);
+      else if (!usePreview(0)) {
+        el("muSource").textContent = "Nothing playable found — use the links above.";
+      }
+    }
+
+    function ytSkipOrFallback() {
+      // A YouTube upload refused. Try the next; when none are left, preview.
+      if (source !== "youtube") return;
+      if (ytIndex < ytQueue.length - 1) { ytQueue.splice(ytIndex, 1); useYouTube(ytIndex); }
+      else youtubeExhausted();
+    }
+
+    return { show, control, volume, youtubeInfo, youtubeState, ytSkipOrFallback,
+             active: () => source !== "none",
+             close: () => { stopAudio(); source = "none"; track = null; } };
+  })();
+
+  const ICON_PLAY = '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+  const ICON_PAUSE = '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>';
+  const ICON_PREV = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>';
+  const ICON_NEXT = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>';
+
   /* The confirmation for anything outward-facing. Tap, or say yes. */
   function confirm(view, onYes) {
     pending = { view, onYes };
@@ -3275,21 +3500,25 @@ const Dock = (() => {
   function handle(view) {
     if (!view || !view.ok) return;
     const run = (v) => {
-      if (v.kind === "youtube" || v.kind === "music") {
+      if (v.kind === "music") {
+        queue = []; index = 0;
+        Music.show(v);
+      } else if (v.kind === "youtube") {
         queue = v.results || [v.current]; index = 0;
-        lastSpotify = v.kind === "music" && v.query
-          ? "https://open.spotify.com/search/" + encodeURIComponent(v.query) : "";
+        lastSpotify = "";
+        Music.close();
         showVideo(v.current);
       } else if (v.kind === "site") showSite(v);
       else if (v.kind === "open") window.open(v.url, "_blank", "noopener");
       else if (v.kind === "calendar") showCalendar(v);
-      else if (v.kind === "player") player(v.command);
+      else if (v.kind === "player") { if (Music.active()) Music.control(v.command === "close" ? "pause" : v.command); if (v.command === "close") close(); else if (!Music.active()) player(v.command); }
       else if (v.kind === "volume") {
         const cur = Math.round((state.voiceVolume == null ? 1 : state.voiceVolume) * 100);
         const lvl = v.level != null ? v.level : Math.max(0, Math.min(100, cur + (v.delta || 0)));
         state.voiceVolume = lvl / 100;
         try { Audio.setVolume && Audio.setVolume(lvl / 100); } catch (_) {}
         playerVolume(lvl);
+        Music.volume(lvl / 100);
       }
     };
     if (view.confirm) confirm(view, run); else run(view);
@@ -3298,20 +3527,25 @@ const Dock = (() => {
   /* When the owner has disabled playback off-site (error 101 / 150), or the
      video is gone (100), move to the next result rather than showing a dead
      player. A small delay, because YouTube sometimes reports 150 then plays. */
-  let skipTimer = 0;
+  let skipTimer = 0, skipToastAt = 0;
   window.addEventListener("message", (e) => {
     if (typeof e.data !== "string" || !/youtube/.test(e.origin)) return;
     let msg; try { msg = JSON.parse(e.data); } catch (_) { return; }
+    if (msg.event === "infoDelivery") Music.youtubeInfo(msg);
+    if (msg.event === "onStateChange") Music.youtubeState(Number(msg.info));
     if (msg.event === "onError" && [100, 101, 150].includes(Number(msg.info))) {
+      if (Music.active()) { Music.ytSkipOrFallback(); return; }
       clearTimeout(skipTimer);
       skipTimer = setTimeout(() => {
         if (queue.length > 1) {
-          const dead = queue[index];
           queue.splice(index, 1);
           index = index % queue.length;
-          toast("That one does not allow playback here — trying the next.", 2400);
+          // One notice per burst — ten skips in a row used to mean ten toasts.
+          if (Date.now() - skipToastAt > 4000) {
+            toast("Some uploads do not allow playback here — finding one that does.", 2400);
+            skipToastAt = Date.now();
+          }
           showVideo(queue[index]);
-          void dead;
         } else {
           // Everything in the pool refused. Say so plainly, with the two ways
           // out, instead of leaving a dead player on screen.

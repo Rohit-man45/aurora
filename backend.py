@@ -1945,6 +1945,56 @@ def resolve_view(text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+_itunes_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
+def itunes_lookup(query: str) -> Optional[Dict[str, Any]]:
+    """Track metadata and a 30-second preview from Apple's open search
+    endpoint. No key, no account, and the preview is a plain audio URL that
+    plays on every platform with no embed policy in the way — which makes it
+    the one music source that can never be blocked."""
+    q = (query or "").strip()
+    if not q:
+        return None
+    hit = _itunes_cache.get(q.lower())
+    if hit and time.time() - hit[0] < 3600:
+        return hit[1]
+    try:
+        import httpx
+        resp = httpx.get("https://itunes.apple.com/search",
+                         params={"term": q, "media": "music", "entity": "song", "limit": 6},
+                         timeout=8)
+        rows = resp.json().get("results") or [] if resp.status_code == 200 else []
+    except Exception:
+        rows = []
+    if not rows:
+        return None
+    # Prefer a studio recording over live/remix/karaoke when the person did not
+    # ask for one, because "play X" means the song they know.
+    def rank(r: Dict[str, Any]) -> int:
+        name = (r.get("trackName") or "").lower()
+        bad = any(w in name for w in ("live", "remix", "karaoke", "instrumental", "remaster"))
+        asked = any(w in q.lower() for w in ("live", "remix", "karaoke", "instrumental"))
+        return 0 if (asked or not bad) else 1
+    rows.sort(key=rank)
+    r = rows[0]
+    art = (r.get("artworkUrl100") or "").replace("100x100bb", "600x600bb")
+    track = {
+        "title": r.get("trackName") or q, "artist": r.get("artistName") or "",
+        "album": r.get("collectionName") or "", "art": art,
+        "seconds": int((r.get("trackTimeMillis") or 0) // 1000),
+        "preview": r.get("previewUrl") or "",
+        "apple": r.get("trackViewUrl") or "",
+        "queue": [{"title": x.get("trackName") or "", "artist": x.get("artistName") or "",
+                   "art": (x.get("artworkUrl100") or "").replace("100x100bb", "300x300bb"),
+                   "preview": x.get("previewUrl") or "",
+                   "seconds": int((x.get("trackTimeMillis") or 0) // 1000)}
+                  for x in rows[:6] if x.get("previewUrl")],
+    }
+    _itunes_cache[q.lower()] = (time.time(), track)
+    return track
+
+
 DETAILS_PROMPT = """Extract the details from this request. Today is {today}.
 
 "{text}"
@@ -2074,12 +2124,20 @@ def view_payload(req: Dict[str, Any]) -> Dict[str, Any]:
             return {"kind": kind, "ok": False,
                     "say": f"I could not find {req.get('query')} on YouTube just now."}
         first = results[0]
-        # The page may skip past the first result if its owner blocks
-        # off-site playback, so for music the song is named, not the upload.
         if kind == "music":
-            say = f"Playing {req.get('query')}."
-        else:
-            say = f"Here is {first['title']}" + (f" by {first['channel']}." if first["channel"] else ".")
+            # The player UI is built from the track, not the upload: proper
+            # title and artist, real artwork, and a preview that always plays.
+            track = itunes_lookup(req.get("query") or "")
+            name = (f"{track['title']} by {track['artist']}" if track and track.get("artist")
+                    else (track["title"] if track else req.get("query")))
+            links = {"spotify": "https://open.spotify.com/search/" + urllib.parse.quote(req.get("query") or ""),
+                     "apple": (track or {}).get("apple") or
+                              "https://music.apple.com/search?term=" + urllib.parse.quote(req.get("query") or ""),
+                     "ytmusic": "https://music.youtube.com/search?q=" + urllib.parse.quote(req.get("query") or "")}
+            return {"kind": "music", "ok": True, "query": req.get("query"),
+                    "results": results, "current": first, "track": track,
+                    "links": links, "say": f"Playing {name}."}
+        say = f"Here is {first['title']}" + (f" by {first['channel']}." if first["channel"] else ".")
         return {"kind": kind, "ok": True, "query": req.get("query"),
                 "results": results, "current": first, "say": say}
     if kind == "search":
