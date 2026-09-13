@@ -1818,7 +1818,8 @@ VIEW_HINT = re.compile(
     r"pause|resume|skip|next|previous|stop|volume|mute|quieter|louder|"
     r"turn (?:it|the volume) (?:up|down)|"
     r"calendar|event|meeting|appointment|schedule|email|e-mail|mail|text|"
-    r"message|directions|map|navigate)\b", re.I)
+    r"message|directions|map|navigate|reference|references|picture|pictures|"
+    r"image|images|photo|photos|pics|links|wikipedia|wiki)\b", re.I)
 VIEW_NOT = re.compile(
     r"\b(how (?:do|can|would) (?:i|you)|what (?:is|are|does)|why|explain|"
     r"should i|tell me about|do you (?:know|think)|is it (?:safe|ok)|"
@@ -1832,6 +1833,28 @@ _V_YT_LEAD = re.compile(
     r"\b(?:play|show(?:\s+me)?|watch|find|open)\s+(?:a\s+|the\s+|some\s+)?"
     r"(?:youtube|yt)\s+(?:video|videos|clip)s?\s*(?:of|about|for|on)?\s+(.+?)\s*$", re.I)
 _V_YT_OPEN = re.compile(r"\b(?:open|go to|show)\s+(?:youtube|yt)\s*$", re.I)
+_V_REFS = re.compile(
+    r"\b(?:show(?:\s+me)?|give(?:\s+me)?|find(?:\s+me)?|get(?:\s+me)?|any)\s+"
+    r"(?:some\s+|a\s+few\s+|the\s+|more\s+)?"
+    r"(?:reference|references|reference\s+images?|pictures?|pics?|images?|photos?|"
+    r"photographs?|visuals?|illustrations?|links?)\b"
+    r"(?:\s+(?:of|for|about|on)\s+(.+?))?\s*$|"
+    r"^\s*(?:references?|pictures?|images?|photos?)\s*(?:please)?\s*$", re.I)
+_V_SITE_SEARCH = re.compile(
+    r"\b(?:search|look\s+up|find|look\s+for)\s+(?:for\s+)?(.+?)\s+(?:in|on|at)\s+"
+    r"(wikipedia|wiki|youtube|google|amazon|reddit|twitter|x|github|imdb|spotify|"
+    r"maps|google\s+maps|ebay|netflix|stack\s*overflow|pinterest|instagram)\b", re.I)
+SITE_SEARCH = {
+    "wikipedia": "https://en.wikipedia.org/w/index.php?search=", "wiki": "https://en.wikipedia.org/w/index.php?search=",
+    "youtube": "https://www.youtube.com/results?search_query=", "google": "https://www.google.com/search?q=",
+    "amazon": "https://www.amazon.com/s?k=", "reddit": "https://www.reddit.com/search/?q=",
+    "twitter": "https://x.com/search?q=", "x": "https://x.com/search?q=",
+    "github": "https://github.com/search?q=", "imdb": "https://www.imdb.com/find/?q=",
+    "spotify": "https://open.spotify.com/search/", "maps": "https://www.google.com/maps/search/",
+    "googlemaps": "https://www.google.com/maps/search/", "ebay": "https://www.ebay.com/sch/i.html?_nkw=",
+    "netflix": "https://www.netflix.com/search?q=", "stackoverflow": "https://stackoverflow.com/search?q=",
+    "pinterest": "https://www.pinterest.com/search/pins/?q=", "instagram": "https://www.instagram.com/explore/search/keyword/?q=",
+}
 _V_PLAYER = re.compile(
     r"^\s*(?:please\s+)?(play|pause|resume|stop|next|skip|previous|go back|"
     r"close the player|close it|close)"
@@ -1889,6 +1912,22 @@ def resolve_view(text: str) -> Optional[Dict[str, Any]]:
     # Player, volume, calendar, drafts and maps — all things the page does
     # itself. Checked first because "pause" and "next" are one word and would
     # otherwise fall to the music matcher.
+    # "search X in wikipedia" — the site names where to look, and the site's
+    # own search is what opens. Wikipedia goes straight to the article.
+    m = _V_SITE_SEARCH.search(raw)
+    if m:
+        what, site = m.group(1).strip(), m.group(2).lower().replace(" ", "")
+        target = SITE_SEARCH.get(site)
+        if target:
+            if site.startswith("wiki"):
+                return {"kind": "references", "query": what, "open_article": True}
+            return {"kind": "site", "url": target + urllib.parse.quote_plus(what)}
+
+    m = _V_REFS.search(raw)
+    if m:
+        what = (m.group(1) or "").strip(" ,.?!")
+        return {"kind": "references", "query": what or "__last__"}
+
     m = _V_PLAYER.match(raw)
     if m:
         word = m.group(1).lower()
@@ -2042,9 +2081,31 @@ def _spoken_when(d: dt.datetime) -> str:
     return d.strftime("%A %-d %B at %-I:%M %p").replace("AM", "am").replace("PM", "pm")
 
 
-def view_payload(req: Dict[str, Any]) -> Dict[str, Any]:
+def view_payload(req: Dict[str, Any], session_id: str = "") -> Dict[str, Any]:
     """Resolve a request into what the panel needs, and what Aurora says."""
     kind = req.get("kind")
+
+    if kind == "references":
+        q = req.get("query") or ""
+        if q == "__last__":
+            # "show references" on its own means the thing we were just
+            # talking about.
+            q = _last_topic.get(session_id, "")
+            if not q:
+                return {"kind": "references", "ok": False,
+                        "say": "References for what? Name the thing and I will show you."}
+        refs = references_for(reference_subject(q) or q)
+        if not refs:
+            return {"kind": "references", "ok": False,
+                    "say": f"I could not find references for {q}."}
+        _last_topic[session_id] = refs["subject"]
+        n = len(refs["images"])
+        say = (f"Here is {refs['subject']}" + (f" — {refs['description']}." if refs.get("description") else ".")
+               + (f" {n} picture{'s' if n != 1 else ''} and the article." if n else " The article is in the panel."))
+        out = {"kind": "references", "ok": True, "say": say, **refs}
+        if req.get("open_article"):
+            out["open_url"] = refs["links"][0]["url"]
+        return out
 
     if kind == "player":
         cmd = req.get("command") or "play"
@@ -3283,6 +3344,194 @@ def sources_block(sources: List[Dict[str, Any]], start: int = 1) -> str:
         parts.append(chunk)
         used += len(chunk)
     return "\n\n".join(parts)
+
+# --------------------------------------------------------------------------- #
+# References — pictures and links beside an answer
+#
+# A paragraph about Hanuman is easier to take in next to a picture of Hanuman
+# and a link to read more. Everything here is keyless and open: Wikipedia for
+# the article, its hero image and related pages; Wikimedia Commons for
+# licensed photographs of the subject; Openverse as a further source of
+# Creative Commons images. Only the query leaves the machine.
+# --------------------------------------------------------------------------- #
+
+REF_IMAGES = 6
+REF_TIMEOUT = 4.0           # per source; a slow image host must not hold the strip
+_ref_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
+def _ref_http() -> Any:
+    import httpx
+    return httpx.Client(headers={"User-Agent": WEB_UA}, timeout=REF_TIMEOUT,
+                        follow_redirects=True)
+_last_topic: Dict[str, str] = {}      # session -> subject of the last references
+
+
+def _wiki_summary(title: str) -> Dict[str, Any]:
+    try:
+        with _ref_http() as http:
+            r = http.get("https://en.wikipedia.org/api/rest_v1/page/summary/"
+                         + urllib.parse.quote(title.replace(" ", "_")))
+        return r.json() if r.status_code == 200 else {}
+    except Exception:
+        return {}
+
+
+def _commons_images(subject: str, limit: int) -> List[Dict[str, Any]]:
+    try:
+        with _ref_http() as http:
+            r = http.get("https://commons.wikimedia.org/w/api.php", params={
+                "action": "query", "generator": "search", "gsrsearch": subject,
+                "gsrnamespace": 6, "gsrlimit": limit * 2,
+                "prop": "imageinfo", "iiprop": "url|extmetadata|mime",
+                "iiurlwidth": 520, "format": "json"})
+        pages = list((r.json().get("query", {}).get("pages") or {}).values())
+    except Exception:
+        return []
+    out = []
+    for p in sorted(pages, key=lambda x: x.get("index", 0)):
+        ii = (p.get("imageinfo") or [{}])[0]
+        if not (ii.get("mime") or "").startswith("image/") or "svg" in (ii.get("mime") or ""):
+            continue
+        md = ii.get("extmetadata") or {}
+        title = re.sub(r"^File:|\.[a-z]{3,4}$", "", p.get("title") or "", flags=re.I)
+        out.append({
+            "thumb": ii.get("thumburl") or ii.get("url"), "url": ii.get("url"),
+            "title": title[:90], "source": "Wikimedia Commons",
+            "page": ii.get("descriptionurl") or "",
+            "credit": re.sub(r"<[^>]+>", "", (md.get("Artist", {}) or {}).get("value", ""))[:60],
+            "license": (md.get("LicenseShortName", {}) or {}).get("value", ""),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _openverse_images(subject: str, limit: int) -> List[Dict[str, Any]]:
+    try:
+        with _ref_http() as http:
+            r = http.get("https://api.openverse.org/v1/images/",
+                         params={"q": subject, "page_size": limit})
+        rows = r.json().get("results") or [] if r.status_code == 200 else []
+    except Exception:
+        return []
+    return [{"thumb": x.get("thumbnail") or x.get("url"), "url": x.get("url"),
+             "title": (x.get("title") or subject)[:90], "source": x.get("source") or "Openverse",
+             "page": x.get("foreign_landing_url") or "", "credit": (x.get("creator") or "")[:60],
+             "license": (x.get("license") or "").upper()} for x in rows if x.get("url")]
+
+
+def references_for(query: str, want_images: int = REF_IMAGES) -> Optional[Dict[str, Any]]:
+    """Pictures and links for a subject. None when Wikipedia has nothing close,
+    which is the signal that this is not a thing with references."""
+    subject = (query or "").strip()
+    if len(subject) < 2:
+        return None
+    key = subject.lower()
+    hit = _ref_cache.get(key)
+    if hit and time.time() - hit[0] < 1800:
+        return hit[1]
+
+    try:
+        with _http() as http:
+            r = http.get("https://en.wikipedia.org/w/rest.php/v1/search/page",
+                         params={"q": subject, "limit": 4})
+        pages = r.json().get("pages") or [] if r.status_code == 200 else []
+    except Exception:
+        pages = []
+    if not pages:
+        return None
+    top = pages[0]
+
+    # The three slow calls run together; the whole strip costs one round trip.
+    pool = cf.ThreadPoolExecutor(max_workers=3)
+    f_sum = pool.submit(_wiki_summary, top["title"])
+    f_com = pool.submit(_commons_images, top["title"], want_images)
+    f_ov = pool.submit(_openverse_images, top["title"], 4)
+    # The article is the one thing worth waiting for; images are welcome if
+    # they arrive in time and skipped if not.
+    try:
+        summary = f_sum.result(timeout=REF_TIMEOUT + 0.5)
+    except Exception:
+        summary = {}
+    commons, openverse = [], []
+    try:
+        commons = f_com.result(timeout=REF_TIMEOUT + 0.5)
+    except Exception:
+        pass
+    try:
+        openverse = f_ov.result(timeout=1.0)
+    except Exception:
+        pass
+    pool.shutdown(wait=False)
+
+    images: List[Dict[str, Any]] = []
+    hero = summary.get("originalimage") or summary.get("thumbnail")
+    if hero and hero.get("source"):
+        images.append({"thumb": (summary.get("thumbnail") or hero).get("source"),
+                       "url": hero.get("source"), "title": summary.get("title") or top["title"],
+                       "source": "Wikipedia", "page": (summary.get("content_urls", {})
+                                                        .get("desktop", {}).get("page") or ""),
+                       "credit": "", "license": ""})
+    seen = {img["url"] for img in images}
+    for img in commons + openverse:
+        if img["url"] in seen:
+            continue
+        seen.add(img["url"])
+        images.append(img)
+        if len(images) >= want_images:
+            break
+
+    links = [{"title": summary.get("title") or top["title"],
+              "url": (summary.get("content_urls", {}).get("desktop", {}).get("page")
+                      or f"https://en.wikipedia.org/wiki/{urllib.parse.quote(top['title'].replace(' ', '_'))}"),
+              "kind": "article"}]
+    for p in pages[1:4]:
+        links.append({"title": p["title"],
+                      "url": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(p['title'].replace(' ', '_'))}",
+                      "kind": "related"})
+
+    out = {"subject": summary.get("title") or top["title"],
+           "description": (summary.get("description") or "")[:120],
+           "extract": (summary.get("extract") or "")[:420],
+           "images": images, "links": links}
+    _ref_cache[key] = (time.time(), out)
+    return out
+
+
+# Is this question ABOUT a thing, as opposed to about the person asking?
+# "who is Hanuman" wants pictures; "I have a fever" does not want a stock
+# photo of a thermometer beside a consultation.
+ABOUT_A_THING = re.compile(
+    r"\b(who (?:is|was|are|were)|what (?:is|was|are|were)|tell me about|"
+    r"explain|history of|facts about|describe|define|meaning of|"
+    r"how (?:does|do|did) .{2,40} work|where is|what does .{2,40} look like|"
+    r"show me|about the)\b", re.I)
+# "tell me about X" is about X, so a bare "me" is not the signal — the
+# first-person verbs and possessives are.
+ABOUT_ME = re.compile(
+    r"\b(i have|i am|i'm|i've|my |mine|should i|can i|do i|am i|i feel|i need|"
+    r"i want|help me with my|remind me|i took|i'm taking|i keep|i get|"
+    r"for me\b|hurts?\b|ache)\b", re.I)
+
+
+def wants_references(text: str) -> bool:
+    raw = text or ""
+    return bool(ABOUT_A_THING.search(raw)) and not ABOUT_ME.search(raw)
+
+
+def reference_subject(text: str) -> str:
+    """The thing being asked about, with the question scaffolding removed."""
+    raw = (text or "").strip().rstrip("?.! ")
+    raw = re.sub(r"^\s*(?:hey|hi|hello|ok|okay|please|so|aurora)[,\s]+", "", raw, flags=re.I)
+    raw = re.sub(r"^(?:who|what|where|when|why|how)\s+(?:is|was|are|were|does|do|did)\s+(?:the\s+|a\s+|an\s+)?",
+                 "", raw, flags=re.I)
+    raw = re.sub(r"^(?:tell me about|explain|describe|define|show me|can you (?:show|tell) me)\s+"
+                 r"(?:some\s+|the\s+|a\s+|an\s+)?(?:pictures?|images?|photos?|references?)?\s*(?:of|about|for)?\s*",
+                 "", raw, flags=re.I)
+    raw = re.sub(r"\s+(?:look like|works?|mean|means)\s*$", "", raw, flags=re.I)
+    raw = re.sub(r"\b(?:please|for me|to me)\b", "", raw, flags=re.I)
+    return raw.strip(" ,.;:-")[:120]
 
 # --------------------------------------------------------------------------- #
 # Multi-provider model layer
@@ -5473,7 +5722,7 @@ async def chat_stream(request: Request) -> Response:
     if text and not has_image:
         wants = resolve_view(text)
         if wants:
-            view = view_payload(wants)
+            view = view_payload(wants, session_id)
             eid = expert_or_default(body.get("expert") if isinstance(body.get("expert"), str) else None)
             line = view.get("say") or "Here you go."
             ensure_session(session_id, text)
@@ -5522,6 +5771,12 @@ async def chat_stream(request: Request) -> Response:
     # following a dose that today's news has made unsafe.
     withdrawn = (reexamine_standing(text, expert)
                  if (text and wants_reexamine(text)) else [])
+    # Pictures and links for a question ABOUT a thing. Fetched alongside the
+    # reply so the first word is not delayed; attached when the reply ends.
+    ref_future = None
+    if text and not has_image and wants_references(text):
+        ref_future = cf.ThreadPoolExecutor(max_workers=1).submit(
+            references_for, reference_subject(text) or text)
     system_instruction = build_system_instruction(
         rules, has_image=has_image, expert=expert, memories=mems,
         sources=sources, withdrawn=withdrawn)
@@ -5617,6 +5872,17 @@ async def chat_stream(request: Request) -> Response:
         mine_memories_async(session_id, expert)  # after logging, so it sees this turn
         mine_standing_async(session_id, expert)  # record what was committed to
         quota = bump_quota(active, usage["total_tokens"])
+        references = None
+        late_refs = None
+        if ref_future is not None:
+            try:
+                references = ref_future.result(timeout=1.5)
+            except cf.TimeoutError:
+                late_refs = ref_future           # deliver after 'done' instead
+            except Exception:
+                references = None
+            if references:
+                _last_topic[session_id] = references["subject"]
         yield sse("done", {
             "reply": reply,
             "rules_applied_count": len(rules),
@@ -5634,10 +5900,22 @@ async def chat_stream(request: Request) -> Response:
             "signal": signal,
             "memories_used": [m["text"] for m in mems],
             "withdrawn": withdrawn,
+            "references": references,
             "sources": [{"n": i, "title": src.get("title"), "url": src.get("url"),
                          "via": src.get("via")} for i, src in enumerate(ordered_sources(sources), 1)],
             "quota": quota,
         })
+        # Pictures that were still loading when the reply finished arrive as
+        # their own event; the page attaches them under the reply it already
+        # rendered. Nothing about the reply ever waited for an image host.
+        if late_refs is not None:
+            try:
+                got = late_refs.result(timeout=8)
+            except Exception:
+                got = None
+            if got:
+                _last_topic[session_id] = got["subject"]
+                yield sse("references", got)
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store",

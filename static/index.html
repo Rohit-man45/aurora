@@ -276,6 +276,35 @@
   .note-sub { font-size: 11px; color: #7c7c86; margin-top: 2px; }
   .note-acts { display: flex; gap: 7px; align-items: center; }
 
+  /* ── References ───────────────────────────────────────────────────────── */
+  .ref-strip { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; max-width: 640px; }
+  .ref-row { display: flex; gap: 8px; align-items: center; overflow-x: auto; padding-bottom: 2px; }
+  .ref-img { flex: none; width: 112px; height: 80px; border-radius: 12px; overflow: hidden; position: relative;
+             background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09); padding: 0; }
+  .ref-img img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .35s cubic-bezier(.22,1,.36,1); }
+  .ref-img:hover img { transform: scale(1.06); }
+  .ref-img.big { width: 100%; height: 150px; }
+  .ref-cap { position: absolute; left: 8px; bottom: 6px; font-size: 9.5px; letter-spacing: .06em; text-transform: uppercase;
+             color: #e9f8f2; background: rgba(6,8,12,.62); padding: 2px 6px; border-radius: 6px; }
+  .ref-more { flex: none; height: 80px; padding: 0 14px; border-radius: 12px; font-size: 12px; color: #c6d3ce;
+              background: rgba(95,230,192,.10); border: 1px solid rgba(95,230,192,.28); }
+  .ref-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; overflow-y: auto; min-height: 0; }
+  .ref-extract { font-size: 12.5px; line-height: 1.55; color: var(--ink, #dcdce4); padding: 12px 13px;
+                 border-radius: 14px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.07); }
+  .ref-desc { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: #7fa89b; margin-bottom: 6px; }
+  .ref-links { padding-top: 2px; }
+  #lightbox { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center;
+              background: rgba(3,4,7,.82); backdrop-filter: blur(6px); padding: 20px; }
+  .lb-frame { position: relative; max-width: min(960px, 96vw); max-height: 92vh; display: flex; flex-direction: column;
+              gap: 10px; align-items: center; }
+  .lb-frame img { max-width: 100%; max-height: 74vh; border-radius: 16px; box-shadow: 0 30px 90px rgba(0,0,0,.7); object-fit: contain; }
+  .lb-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: center; }
+  .lb-title { font-size: 13px; color: #ececf2; max-width: 60ch; text-align: center; }
+  .lb-credit { font-size: 11px; color: #9a9aa4; }
+  .lb-x { position: absolute; top: -6px; right: -6px; width: 34px; height: 34px; border-radius: 999px;
+          display: flex; align-items: center; justify-content: center; color: #d8d8e0; }
+  @media (max-width: 720px) { .ref-img { width: 96px; height: 70px; } .ref-grid { grid-template-columns: repeat(2, 1fr); } .ref-img.big { height: 110px; } }
+
   /* ── Music player ─────────────────────────────────────────────────────── */
   .mu-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 14px 12px;
              border-radius: 16px; background: rgba(255,255,255,.04);
@@ -1859,6 +1888,13 @@ function decorateAI(wrap, text, userMsg, meta) {
   down.className = "react-btn"; down.innerHTML = ICON_DOWN; down.title = "Teach a correction";
   row.appendChild(up); row.appendChild(down);
 
+  // Pictures and links beside an answer about a thing — the strip Gemini
+  // shows, built from open sources.
+  if (meta && meta.references) {
+    const strip = Dock.referenceStrip(meta.references);
+    if (strip) wrap.appendChild(strip);
+  }
+
   // Citations. A grounded claim the reader cannot check is not much better
   // than an ungrounded one, so every source the answer used is linked.
   if (meta && meta.sources && meta.sources.length) {
@@ -2095,7 +2131,28 @@ async function streamTurn(text, image, thinking) {
   const finished = speaking ? VoiceQueue.open() : Promise.resolve();
   if (speaking) { Speech.pause(); setStatus("SPEAKING"); }
 
-  let full = "", spokenUpTo = 0, payload = null, failed = null;
+  let full = "", spokenUpTo = 0, payload = null, failed = null, lateRefs = null;
+  let finished_ = false;
+  function finishTurn() {
+    if (finished_) return;
+    finished_ = true;
+    flushSpeech(true);
+    if (speaking) VoiceQueue.close();
+    state.lastAI = (payload && payload.reply) || full;
+    para.textContent = state.lastAI;
+    decorateAI(wrap, state.lastAI, state.lastUser,
+               payload ? { grounded: payload.grounded, document: payload.document,
+                           sources: payload.sources,
+                           references: payload.references || lateRefs } : null);
+    if (payload) applyTelemetry(payload);
+    if (payload && payload.reminder) loadReminders(false);
+    if (payload && payload.view) Dock.handle(payload.view);
+    // Extraction is asynchronous, so the ledger is re-read a moment later.
+    if (payload && payload.withdrawn && payload.withdrawn.length) loadStanding();
+    setTimeout(loadStanding, 9000);
+    state.busy = false;
+    loadSessions();
+  }
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = "";
@@ -2165,6 +2222,16 @@ async function streamTurn(text, image, thinking) {
         flushSpeech(false);
       } else if (ev === "done") {
         payload = d;
+        // The turn is over the moment 'done' lands. Anything after it is a
+        // late extra, and the person must not be kept waiting for it.
+        finishTurn();
+      } else if (ev === "references") {
+        // Pictures that were still loading when the reply finished: attach
+        // them under the reply already on screen.
+        if (finished_) {
+          const strip = Dock.referenceStrip(d);
+          if (strip) { wrap.appendChild(strip); scrollDown(); }
+        } else lateRefs = d;
       } else if (ev === "error") {
         failed = d.detail || "Request failed.";
       }
@@ -2179,22 +2246,7 @@ async function streamTurn(text, image, thinking) {
     return true;
   }
 
-  flushSpeech(true);
-  if (speaking) VoiceQueue.close();
-
-  state.lastAI = (payload && payload.reply) || full;
-  para.textContent = state.lastAI;
-  decorateAI(wrap, state.lastAI, state.lastUser,
-             payload ? { grounded: payload.grounded, document: payload.document,
-                         sources: payload.sources } : null);
-  if (payload) applyTelemetry(payload);
-  if (payload && payload.reminder) loadReminders(false);
-  if (payload && payload.view) Dock.handle(payload.view);
-  // Extraction is asynchronous, so the ledger is re-read a moment later.
-  if (payload && payload.withdrawn && payload.withdrawn.length) loadStanding();
-  setTimeout(loadStanding, 9000);
-  state.busy = false;
-  loadSessions();
+  finishTurn();
 
   await finished;
   if (speaking) afterSpeaking(); else { setStatus("IDLE"); Speech.resume(); }
@@ -3462,6 +3514,100 @@ const Dock = (() => {
   const ICON_PREV = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>';
   const ICON_NEXT = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>';
 
+  /* ── References: pictures and links beside an answer ──────────────────
+     The compact strip sits under a reply (the automatic case). The full
+     view fills the dock (the "show me pictures of…" case). Both open a
+     lightbox with the credit and a link to the source page.              */
+  function refImage(img, big) {
+    const b = document.createElement("button");
+    b.className = "ref-img press" + (big ? " big" : "");
+    b.title = img.title + (img.credit ? " · " + img.credit : "") + (img.license ? " · " + img.license : "");
+    b.innerHTML = '<img loading="lazy" alt="' + escapeHtml(img.title) + '" src="' + escapeHtml(img.thumb) + '">'
+      + (big ? '<span class="ref-cap">' + escapeHtml(img.source) + "</span>" : "");
+    b.addEventListener("click", () => lightbox(img));
+    return b;
+  }
+  function refLink(l) {
+    const a = document.createElement("a");
+    a.className = "cite press"; a.href = l.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    a.title = l.url;
+    a.innerHTML = '<b>' + (l.kind === "article" ? "W" : "→") + '</b>' + escapeHtml(l.title);
+    return a;
+  }
+
+  /** Under a reply: a few pictures and the links, in one quiet row. */
+  function referenceStrip(refs) {
+    if (!refs || (!refs.images?.length && !refs.links?.length)) return null;
+    const wrap = document.createElement("div");
+    wrap.className = "ref-strip";
+    if (refs.images?.length) {
+      const row = document.createElement("div");
+      row.className = "ref-row";
+      refs.images.slice(0, 4).forEach((img) => row.appendChild(refImage(img, false)));
+      if (refs.images.length > 4 || refs.extract) {
+        const more = document.createElement("button");
+        more.className = "ref-more press";
+        more.textContent = "See all";
+        more.addEventListener("click", () => showReferences(refs));
+        row.appendChild(more);
+      }
+      wrap.appendChild(row);
+    }
+    if (refs.links?.length) {
+      const links = document.createElement("div");
+      links.className = "cite-row";
+      const lead = document.createElement("span");
+      lead.className = "cite-lead"; lead.textContent = "Read more";
+      links.appendChild(lead);
+      refs.links.slice(0, 4).forEach((l) => links.appendChild(refLink(l)));
+      wrap.appendChild(links);
+    }
+    return wrap;
+  }
+
+  /** The dock: every picture, the summary, and the links. */
+  function showReferences(refs) {
+    open();
+    head(refs.subject || "References", refs.links?.[0]?.url || null, "Open the article");
+    const body = el("dockBody");
+    body.innerHTML = "";
+    if (refs.extract) {
+      const p = document.createElement("div");
+      p.className = "ref-extract";
+      p.innerHTML = (refs.description ? '<div class="ref-desc">' + escapeHtml(refs.description) + "</div>" : "")
+        + escapeHtml(refs.extract);
+      body.appendChild(p);
+    }
+    if (refs.images?.length) {
+      const grid = document.createElement("div");
+      grid.className = "ref-grid";
+      refs.images.forEach((img) => grid.appendChild(refImage(img, true)));
+      body.appendChild(grid);
+    }
+    if (refs.links?.length) {
+      const links = document.createElement("div");
+      links.className = "cite-row ref-links";
+      refs.links.forEach((l) => links.appendChild(refLink(l)));
+      body.appendChild(links);
+    }
+  }
+
+  function lightbox(img) {
+    const old = el("lightbox"); if (old) old.remove();
+    const box = document.createElement("div");
+    box.id = "lightbox";
+    box.innerHTML =
+      '<div class="lb-frame"><img alt="' + escapeHtml(img.title) + '" src="' + escapeHtml(img.url || img.thumb) + '">'
+      + '<div class="lb-meta"><div class="lb-title">' + escapeHtml(img.title) + "</div>"
+      + '<div class="lb-credit">' + escapeHtml([img.source, img.credit, img.license].filter(Boolean).join(" · ")) + "</div>"
+      + (img.page ? '<a class="st-chip press" target="_blank" rel="noopener" href="' + escapeHtml(img.page) + '">Source page</a>' : "")
+      + '</div><button class="bubble press st-x lb-x" aria-label="Close">'
+      + '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button></div>';
+    box.addEventListener("click", (e) => { if (e.target === box || e.target.closest(".lb-x")) box.remove(); });
+    document.addEventListener("keydown", function esc(e) { if (e.key === "Escape") { box.remove(); document.removeEventListener("keydown", esc); } });
+    document.body.appendChild(box);
+  }
+
   /* The confirmation for anything outward-facing. Tap, or say yes. */
   function confirm(view, onYes) {
     pending = { view, onYes };
@@ -3508,6 +3654,10 @@ const Dock = (() => {
         lastSpotify = "";
         Music.close();
         showVideo(v.current);
+      } else if (v.kind === "references") {
+        showReferences(v);
+        // "search X in wikipedia" also opens the article itself.
+        if (v.open_url) window.open(v.open_url, "_blank", "noopener");
       } else if (v.kind === "site") showSite(v);
       else if (v.kind === "open") window.open(v.url, "_blank", "noopener");
       else if (v.kind === "calendar") showCalendar(v);
@@ -3576,7 +3726,8 @@ const Dock = (() => {
     if (msg.event === "onStateChange" && Number(msg.info) === 1) clearTimeout(skipTimer);
   });
 
-  return { handle, close, player, answersPending, isOpen: () => document.body.classList.contains("dock-open") };
+  return { handle, close, player, answersPending, referenceStrip, showReferences,
+           isOpen: () => document.body.classList.contains("dock-open") };
 })();
 
 /* ═══════════════════════════════════════════════════════════════════════════
