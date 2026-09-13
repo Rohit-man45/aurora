@@ -1,0 +1,14 @@
+{
+  "name": "Aurora",
+  "short_name": "Aurora",
+  "description": "A multimodal voice companion with specialist experts.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#08090c",
+  "theme_color": "#08090c",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

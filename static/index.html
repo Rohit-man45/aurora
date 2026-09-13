@@ -4,6 +4,13 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="theme-color" content="#000000" />
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#08090c">
 <title>Aurora — Multimodal Companion</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <style>
@@ -266,6 +273,47 @@
   .note-title { font-size: 14.5px; font-weight: 650; color: var(--ink, #ececf2); }
   .note-sub { font-size: 11px; color: #7c7c86; margin-top: 2px; }
   .note-acts { display: flex; gap: 7px; align-items: center; }
+
+  /* ── Viewer dock ─────────────────────────────────────────────────────── */
+  #dock { position: fixed; z-index: 57; right: 14px; top: 76px; max-height: calc(100vh - 196px);
+          width: min(560px, calc(100vw - 28px)); display: flex; flex-direction: column;
+          gap: 10px; padding: 12px 12px 12px; border-radius: 22px; overflow: hidden;
+          background: var(--glass-bg, rgba(22,23,28,.74));
+          backdrop-filter: blur(42px) saturate(215%); -webkit-backdrop-filter: blur(42px) saturate(215%);
+          border: 1px solid rgba(255,255,255,.10);
+          box-shadow: 0 28px 80px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.10);
+          transform: translateX(18px) scale(.985); opacity: 0; visibility: hidden;
+          transition: opacity 320ms cubic-bezier(.22,1,.36,1), transform 320ms cubic-bezier(.22,1,.36,1),
+                      visibility 0s linear 320ms; }
+  body.dock-open #dock { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+  .dock-head { display: flex; align-items: center; gap: 8px; }
+  .dock-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; color: var(--ink, #e6e6ee);
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #dockBody { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+  #dockPlayer, #dockSite { width: 100%; border: 0; border-radius: 14px; background: #000; }
+  #dockPlayer { aspect-ratio: 16 / 9; flex: none; }
+  #dockSite { flex: 1; min-height: 200px; background: #fff; }
+  .dock-alts { display: flex; flex-direction: column; gap: 5px; overflow-y: auto; min-height: 0; }
+  .dock-alt { display: flex; align-items: center; gap: 9px; padding: 5px 7px; border-radius: 10px;
+              text-align: left; background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.06); }
+  .dock-alt.on { background: rgba(95,230,192,.10); border-color: rgba(95,230,192,.30); }
+  .dock-alt img { width: 64px; height: 36px; object-fit: cover; border-radius: 6px; flex: none; }
+  .dock-alt span { font-size: 11.5px; color: #cfd0d8; line-height: 1.3;
+                   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .dock-card { padding: 14px 15px; border-radius: 14px; background: rgba(255,255,255,.04);
+               border: 1px solid rgba(255,255,255,.08); }
+  .dock-card-title { font-size: 15px; font-weight: 650; color: var(--ink, #ececf2); }
+  .dock-card-sub { font-size: 12px; color: #9a9aa4; margin-top: 3px; }
+  .dock-card-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
+  /* On a phone the dock is a bottom sheet sized to its content, never a
+     tall empty column, and never wider than the screen. */
+  @media (max-width: 720px) {
+    body #dock { left: 8px; right: 8px; top: auto; bottom: 104px; width: auto;
+                 max-height: 62vh; border-radius: 20px; padding: 10px; }
+    body #dockBody { flex: 0 1 auto; }
+    body .dock-alts { max-height: 26vh; }
+    body #dockSite { min-height: 40vh; }
+  }
 
   /* ── Device action confirmation ───────────────────────────────────────── */
   .act-confirm { display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
@@ -897,6 +945,18 @@
       <span class="st-spacer"></span>
       <button id="noteSave" class="st-go press">Download</button>
     </div>
+  </section>
+
+  <section id="dock" aria-label="Viewer" aria-hidden="true">
+    <div class="dock-head">
+      <div class="dock-title" id="dockTitle"></div>
+      <a id="dockOut" class="st-chip press" target="_blank" rel="noopener" hidden>Open</a>
+      <button id="dockClose" class="bubble press st-x" aria-label="Close viewer">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div id="dockBody"></div>
   </section>
 
   <div id="studioScrim"></div>
@@ -1577,7 +1637,14 @@ const Audio_ = (() => {
     stream = null; micSource = null; micActive = false;
   }
 
+  let voiceGain = 1;
+  /** Aurora's own volume: the page's audio elements, never the device. */
+  function setVolume(v) {
+    voiceGain = Math.max(0, Math.min(1, Number(v)));
+    document.querySelectorAll("audio").forEach((a) => { a.volume = voiceGain; });
+  }
   function attachElement(el) {
+    el.volume = voiceGain;
     if (!actx || !analyser || el._wired) return;
     if (actx.state !== "running") return;   // a suspended graph would mute it
     try {
@@ -1616,7 +1683,8 @@ const Audio_ = (() => {
     return Math.max(.06, Math.min(1, v));
   }
 
-  return { ensureContext, startMic, stopMic, attachElement, energy, bands, isMicActive: () => micActive };
+  return { ensureContext, startMic, stopMic, attachElement, setVolume, energy, bands,
+           isMicActive: () => micActive };
 })();
 const Audio = Audio_;
 
@@ -2089,7 +2157,7 @@ async function streamTurn(text, image, thinking) {
                          sources: payload.sources } : null);
   if (payload) applyTelemetry(payload);
   if (payload && payload.reminder) loadReminders(false);
-  if (payload && payload.action) handleActionResult(payload.action);
+  if (payload && payload.view) Dock.handle(payload.view);
   // Extraction is asynchronous, so the ledger is re-read a moment later.
   if (payload && payload.withdrawn && payload.withdrawn.length) loadStanding();
   setTimeout(loadStanding, 9000);
@@ -3032,82 +3100,250 @@ function afterWake(text) {
   return (text.slice(m.index + m[0].length) || "").replace(/^[\s,.:;!?-]+/, "").trim();
 }
 
-/* ── Device actions: confirmation and reporting ────────────────────────── */
-let pendingAction = null;
-
+/* ── Viewer dock: the page does the doing ─────────────────────────────────
+   Every "play", "open", "add to calendar" resolves to something this panel
+   shows or the browser opens. Nothing on the device is touched, no
+   permission is ever requested, and it behaves the same on every platform
+   because it is only a web page doing web-page things.                     */
 const YES = /^\s*(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|please do|confirm|correct)\b/i;
 const NO = /^\s*(no|nope|don'?t|cancel|stop|never mind|nevermind|forget it)\b/i;
 
-/** A pending confirmation swallows the next yes/no, so "yes" means this. */
-function answersPendingAction(text) {
-  if (!pendingAction) return false;
-  if (YES.test(text)) { runPendingAction(true); return true; }
-  if (NO.test(text)) {
-    const label = pendingAction.label || "that";
-    pendingAction = null;
-    renderAI("Left it alone.", "", null);
-    if (state.ttsEnabled) speak("Left it alone.");
-    clearActionChip();
+const Dock = (() => {
+  let queue = [];          // alternatives for "next"
+  let index = 0;
+  let lastSpotify = "";    // a way out when YouTube refuses everything
+  let pending = null;      // a calendar/draft awaiting "yes"
+  const el = (id) => document.getElementById(id);
+
+  function open() {
+    document.body.classList.add("dock-open");
+    el("dock").setAttribute("aria-hidden", "false");
+  }
+  function close() {
+    document.body.classList.remove("dock-open");
+    el("dock").setAttribute("aria-hidden", "true");
+    el("dockBody").innerHTML = "";
+    queue = []; index = 0;
+  }
+  function head(title, link, linkLabel) {
+    el("dockTitle").textContent = title || "";
+    const a = el("dockOut");
+    if (link) { a.href = link; a.textContent = linkLabel || "Open"; a.hidden = false; }
+    else a.hidden = true;
+  }
+
+  /* The YouTube player, exactly like a chat assistant's inline card: the
+     video plays here, with "Open in YouTube" for people who want the site. */
+  function showVideo(item) {
+    open();
+    head(item.title, item.watch || item.url, "Open in YouTube");
+    const body = el("dockBody");
+    body.innerHTML = "";
+    const frame = document.createElement("iframe");
+    frame.id = "dockPlayer";
+    // The page's origin has to travel with the embed for the player to
+    // accept commands and report errors back.
+    frame.src = item.embed + "&origin=" + encodeURIComponent(location.origin);
+    frame.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+    frame.allowFullscreen = true;
+    frame.referrerPolicy = "strict-origin-when-cross-origin";
+    frame.addEventListener("load", () => {
+      // Ask the player to send events; without this it stays silent.
+      try { frame.contentWindow.postMessage(JSON.stringify({ event: "listening", id: "aurora" }), "*"); } catch (_) {}
+    });
+    body.appendChild(frame);
+    if (queue.length > 1) {
+      const list = document.createElement("div");
+      list.className = "dock-alts";
+      queue.forEach((alt, i) => {
+        const b = document.createElement("button");
+        b.className = "dock-alt press" + (i === index ? " on" : "");
+        b.innerHTML = '<img alt="" src="' + alt.thumb + '"><span>' + escapeHtml(alt.title) + "</span>";
+        b.addEventListener("click", () => { index = i; showVideo(queue[i]); });
+        list.appendChild(b);
+      });
+      body.appendChild(list);
+    }
+  }
+
+  /* YouTube's player listens for postMessage commands once enablejsapi=1 is
+     in the embed URL — play, pause and volume with no SDK loaded. */
+  function player(cmd) {
+    const f = el("dockPlayer");
+    const send = (func, args) => {
+      if (!f || !f.contentWindow) return;
+      f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: args || [] }), "*");
+    };
+    if (cmd === "play") send("playVideo");
+    else if (cmd === "pause") send("pauseVideo");
+    else if (cmd === "next" && queue.length) { index = (index + 1) % queue.length; showVideo(queue[index]); }
+    else if (cmd === "previous" && queue.length) { index = (index - 1 + queue.length) % queue.length; showVideo(queue[index]); }
+    else if (cmd === "close") close();
+  }
+  function playerVolume(pct) {
+    const f = el("dockPlayer");
+    if (f && f.contentWindow)
+      f.contentWindow.postMessage(JSON.stringify({ event: "command", func: "setVolume", args: [pct] }), "*");
+  }
+
+  function showSite(view) {
+    if (!view.embeddable) {
+      // The site refuses to be framed — most do. A new tab is what the person
+      // asked for anyway.
+      window.open(view.url, "_blank", "noopener");
+      return;
+    }
+    open();
+    head(view.title || view.host, view.url, "Open in a new tab");
+    const body = el("dockBody");
+    body.innerHTML = "";
+    const frame = document.createElement("iframe");
+    frame.id = "dockSite";
+    frame.src = view.url;
+    frame.referrerPolicy = "no-referrer";
+    frame.sandbox = "allow-scripts allow-same-origin allow-forms allow-popups";
+    body.appendChild(frame);
+  }
+
+  /* Calendar: an .ics the person saves (opens in whatever calendar they use,
+     on any platform) or a Google Calendar link. Nothing is written for them. */
+  function showCalendar(view) {
+    open();
+    head("Calendar event", null);
+    const body = el("dockBody");
+    body.innerHTML = "";
+    const card = document.createElement("div");
+    card.className = "dock-card";
+    card.innerHTML =
+      '<div class="dock-card-title">' + escapeHtml(view.title) + "</div>"
+      + '<div class="dock-card-sub">' + escapeHtml(view.when) + " · " + view.minutes + " min</div>";
+    const acts = document.createElement("div");
+    acts.className = "dock-card-acts";
+    const ics = document.createElement("button");
+    ics.className = "st-go press"; ics.textContent = "Save to my calendar (.ics)";
+    ics.addEventListener("click", () => {
+      const blob = new Blob([view.ics], { type: "text/calendar;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = view.filename || "event.ics";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      toast("Open the downloaded file to add it.", 2600);
+    });
+    const g = document.createElement("a");
+    g.className = "st-chip press"; g.textContent = "Add to Google Calendar";
+    g.href = view.gcal; g.target = "_blank"; g.rel = "noopener";
+    acts.append(ics, g);
+    card.appendChild(acts);
+    body.appendChild(card);
+  }
+
+  /* The confirmation for anything outward-facing. Tap, or say yes. */
+  function confirm(view, onYes) {
+    pending = { view, onYes };
+    const bar = document.createElement("div");
+    bar.id = "dockConfirm";
+    bar.className = "act-confirm";
+    const text = document.createElement("div");
+    text.className = "act-text";
+    text.textContent = view.say || "Go ahead?";
+    const no = document.createElement("button");
+    no.className = "st-chip press"; no.textContent = "No";
+    no.addEventListener("click", () => { pending = null; bar.remove(); });
+    const yes = document.createElement("button");
+    yes.className = "st-go press"; yes.textContent = "Yes";
+    yes.addEventListener("click", () => { bar.remove(); answer(true); });
+    bar.append(text, no, yes);
+    thread.appendChild(bar);
+    scrollDown();
+  }
+  function answer(yes) {
+    const p = pending; pending = null;
+    const bar = el("dockConfirm"); if (bar) bar.remove();
+    if (!p) return false;
+    if (yes) p.onYes(p.view);
+    else { renderAI("Left it.", "", null); if (state.ttsEnabled) speak("Left it."); }
     return true;
   }
-  return false;
-}
-
-async function runPendingAction(approved) {
-  const req = pendingAction;
-  pendingAction = null;
-  clearActionChip();
-  if (!req || !approved) return;
-  try {
-    const res = await fetch(API + "/api/actions/run", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: req.action, params: req.params, approved: true }),
-    });
-    const out = await res.json();
-    const line = out.say || (out.ok ? "Done." : "That did not work.");
-    renderAI(line, "", null);
-    if (state.ttsEnabled) speak(line);
-  } catch (_) {
-    renderAI("I could not reach the device layer.", "", null);
+  function answersPending(text) {
+    if (!pending) return false;
+    if (YES.test(text)) return answer(true);
+    if (NO.test(text)) return answer(false);
+    return false;
   }
-}
 
-function clearActionChip() {
-  const chip = $("actConfirm");
-  if (chip) chip.remove();
-}
+  /* Entry point from the stream's done payload. */
+  function handle(view) {
+    if (!view || !view.ok) return;
+    const run = (v) => {
+      if (v.kind === "youtube" || v.kind === "music") {
+        queue = v.results || [v.current]; index = 0;
+        lastSpotify = v.kind === "music" && v.query
+          ? "https://open.spotify.com/search/" + encodeURIComponent(v.query) : "";
+        showVideo(v.current);
+      } else if (v.kind === "site") showSite(v);
+      else if (v.kind === "open") window.open(v.url, "_blank", "noopener");
+      else if (v.kind === "calendar") showCalendar(v);
+      else if (v.kind === "player") player(v.command);
+      else if (v.kind === "volume") {
+        const cur = Math.round((state.voiceVolume == null ? 1 : state.voiceVolume) * 100);
+        const lvl = v.level != null ? v.level : Math.max(0, Math.min(100, cur + (v.delta || 0)));
+        state.voiceVolume = lvl / 100;
+        try { Audio.setVolume && Audio.setVolume(lvl / 100); } catch (_) {}
+        playerVolume(lvl);
+      }
+    };
+    if (view.confirm) confirm(view, run); else run(view);
+  }
 
-/** A confirmation the person can tap as well as answer aloud. */
-function showActionConfirm(payload) {
-  clearActionChip();
-  pendingAction = payload;
-  const bar = document.createElement("div");
-  bar.id = "actConfirm";
-  bar.className = "act-confirm";
-  const text = document.createElement("div");
-  text.className = "act-text";
-  text.textContent = payload.say || "Go ahead?";
-  const no = document.createElement("button");
-  no.className = "st-chip press"; no.textContent = "No";
-  no.addEventListener("click", () => {
-    pendingAction = null; clearActionChip();
+  /* When the owner has disabled playback off-site (error 101 / 150), or the
+     video is gone (100), move to the next result rather than showing a dead
+     player. A small delay, because YouTube sometimes reports 150 then plays. */
+  let skipTimer = 0;
+  window.addEventListener("message", (e) => {
+    if (typeof e.data !== "string" || !/youtube/.test(e.origin)) return;
+    let msg; try { msg = JSON.parse(e.data); } catch (_) { return; }
+    if (msg.event === "onError" && [100, 101, 150].includes(Number(msg.info))) {
+      clearTimeout(skipTimer);
+      skipTimer = setTimeout(() => {
+        if (queue.length > 1) {
+          const dead = queue[index];
+          queue.splice(index, 1);
+          index = index % queue.length;
+          toast("That one does not allow playback here — trying the next.", 2400);
+          showVideo(queue[index]);
+          void dead;
+        } else {
+          // Everything in the pool refused. Say so plainly, with the two ways
+          // out, instead of leaving a dead player on screen.
+          const item = queue[0] || {};
+          const body = el("dockBody");
+          body.innerHTML = "";
+          const card = document.createElement("div");
+          card.className = "dock-card";
+          card.innerHTML = '<div class="dock-card-title">Only plays on YouTube itself</div>'
+            + '<div class="dock-card-sub">The rights holder does not allow this to play inside other apps.</div>';
+          const acts = document.createElement("div");
+          acts.className = "dock-card-acts";
+          const yt = document.createElement("a");
+          yt.className = "st-go press"; yt.textContent = "Open in YouTube";
+          yt.href = item.watch || item.url || "#"; yt.target = "_blank"; yt.rel = "noopener";
+          acts.appendChild(yt);
+          if (lastSpotify) {
+            const sp = document.createElement("a");
+            sp.className = "st-chip press"; sp.textContent = "Try on Spotify";
+            sp.href = lastSpotify; sp.target = "_blank"; sp.rel = "noopener";
+            acts.appendChild(sp);
+          }
+          card.appendChild(acts);
+          body.appendChild(card);
+        }
+      }, 600);
+    }
+    if (msg.event === "onStateChange" && Number(msg.info) === 1) clearTimeout(skipTimer);
   });
-  const yes = document.createElement("button");
-  yes.className = "st-go press"; yes.textContent = "Do it";
-  yes.addEventListener("click", () => runPendingAction(true));
-  bar.append(text, no, yes);
-  thread.appendChild(bar);
-  scrollDown();
-}
 
-/** Called from the stream's done payload when an action ran or wants approval. */
-function handleActionResult(act) {
-  if (!act) return;
-  if (act.needs_confirm) {
-    showActionConfirm({ action: act.action, params: act.params,
-                        label: act.label, say: act.say });
-  }
-}
+  return { handle, close, player, answersPending, isOpen: () => document.body.classList.contains("dock-open") };
+})();
 
 /* ═══════════════════════════════════════════════════════════════════════════
    Standing advice — the ledger, and what has been withdrawn from it.
@@ -4033,7 +4269,7 @@ const Speech = (() => {
     if (utterance.length < 2) return;
 
     // A pending device confirmation owns the next yes or no.
-    if (answersPendingAction(utterance)) {
+    if (Dock.answersPending(utterance)) {
       if (rec) { try { rec.abort(); } catch (_) {} }
       if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
       return;
@@ -4706,6 +4942,7 @@ window.addEventListener("beforeunload", () => { Camera.close(); Audio.stopMic();
 
 applyPrefs();
 Studio.wire();
+$("dockClose").addEventListener("click", Dock.close);
 wireLibrary();
 wireHistorySearch();
 wireNote();

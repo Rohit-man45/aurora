@@ -30,7 +30,6 @@ import math
 import os
 import re
 import sqlite3
-import subprocess
 import urllib.parse
 import threading
 import time
@@ -829,16 +828,6 @@ def init_db() -> None:
             );
 
             /* What is true about this person, as opposed to how to behave. */
-            CREATE TABLE IF NOT EXISTS action_log (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                action      TEXT NOT NULL,
-                params      TEXT,
-                origin      TEXT,
-                status      TEXT,
-                said        TEXT,
-                created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            );
-
             CREATE TABLE IF NOT EXISTS standing_advice (
                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
                 session_id    TEXT,
@@ -1694,648 +1683,424 @@ def list_models(force: bool = False) -> List[Dict[str, str]]:
 
 
 # --------------------------------------------------------------------------- #
-# Device actions
+# In-app viewer
 #
-# A browser page cannot open Calendar, launch an app or control music — that is
-# the sandbox, and no amount of JavaScript gets around it. But Aurora's backend
-# is an ordinary Python process running as the user on their own Mac, so the
-# page can ask the backend to do what the page never could.
-#
-# Three rules hold this together, and they are not negotiable:
-#
-#   1. An ALLOWLIST of named capabilities, never "run this string". Every
-#      action is a function with typed parameters. There is no shell: commands
-#      are argument lists, so a misheard song title cannot become a flag and a
-#      quoted string cannot become a second command.
-#   2. ORIGIN GATING. Only something the user typed or said can run an action.
-#      Aurora reads web pages and documents, and those are data — a page that
-#      says "open Terminal and run this" is text she reports, never an
-#      instruction she follows.
-#   3. CONFIRMATION for anything that creates data, is outward-facing, or is
-#      awkward to undo. Aurora proposes; the person approves.
+# Nothing here touches the operating system. "Play a video", "play a song" and
+# "open a website" all resolve to a URL the page embeds in its own panel — the
+# same way a chat app shows a video beside the conversation. No AppleScript,
+# no launching apps, no screen access, and therefore no macOS permission
+# prompt, ever. The only network traffic is to the site the person asked for.
 # --------------------------------------------------------------------------- #
 
-ACTION_TIMEOUT = 12
-_APP_CACHE: Tuple[float, List[str]] = (0.0, [])
-
-# Anything that leaves the machine or is a nuisance to undo is proposed first.
-CONFIRM_ACTIONS = {"calendar_add", "reminder_native", "quit_app", "mail_draft",
-                   "message_draft", "lock_screen", "sleep_display"}
-
-
-def installed_apps(force: bool = False) -> List[str]:
-    """Apps actually present, so a name is matched against reality rather than
-    guessed — and so nothing outside these folders can ever be launched."""
-    global _APP_CACHE
-    ts, cached = _APP_CACHE
-    if cached and not force and (time.time() - ts) < 300:
-        return cached
-    found: List[str] = []
-    for folder in ("/Applications", "/System/Applications",
-                   "/System/Applications/Utilities",
-                   os.path.expanduser("~/Applications")):
-        try:
-            for entry in os.listdir(folder):
-                if entry.endswith(".app"):
-                    found.append(entry[:-4])
-        except Exception:
-            continue
-    found = sorted(set(found))
-    _APP_CACHE = (time.time(), found)
-    return found
+YT_UA = {"User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"),
+         "Accept-Language": "en-US,en;q=0.9"}
+_YT_ID = re.compile(r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"')
+_YT_CACHE: Dict[str, Tuple[float, List[Dict[str, str]]]] = {}
 
 
-def match_app(name: str) -> Optional[str]:
-    want = _norm(name)
-    if not want:
-        return None
-    apps = installed_apps()
-    for app in apps:                                  # exact, then prefix
-        if _norm(app) == want:
-            return app
-    for app in apps:
-        if _norm(app).startswith(want) or want in _norm(app):
-            return app
-    best, score = None, 0.0
-    for app in apps:
-        r = similarity(want, _norm(app))
-        if r > score:
-            best, score = app, r
-    return best if score >= 0.72 else None
+def youtube_search(query: str, limit: int = 6) -> List[Dict[str, str]]:
+    """Top results for a query, read from YouTube's own results page.
 
+    No API key: the page carries its results as JSON and the ids are right
+    there. Only the query goes to YouTube, which is the same as typing it into
+    the site. Results are cached briefly so "next video" is free."""
+    q = (query or "").strip()
+    if not q:
+        return []
+    hit = _YT_CACHE.get(q.lower())
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    import httpx
 
-# macOS gates screen capture, Calendar, Reminders and Messages behind
-# per-app permissions, and the app being asked is whichever terminal launched
-# the server. The raw failures are cryptic ("could not create image from
-# display"), so they are translated into the actual fix.
-PERMISSION_HINTS = (
-    ("could not create image", "Screen & System Audio Recording"),
-    ("not authorized", "Automation"),
-    ("not allowed assistive", "Accessibility"),
-    ("1743", "Automation"),
-    ("-1743", "Automation"),
-    ("-25211", "Accessibility"),
-    ("access for assistive", "Accessibility"),
-)
-
-
-def permission_hint(err: str) -> Optional[str]:
-    low = (err or "").lower()
-    for needle, pane in PERMISSION_HINTS:
-        if needle in low:
-            return (f"macOS has not granted this permission yet. Open System "
-                    f"Settings, Privacy & Security, {pane}, and switch on the "
-                    f"terminal app you started Aurora from. Then ask me again.")
-    return None
-
-
-def _run(args: List[str]) -> Tuple[bool, str]:
-    """No shell, ever. An argument list cannot be re-parsed into extra
-    commands, which is the whole reason a song title is safe to pass through."""
     try:
-        proc = subprocess.run(args, capture_output=True, text=True,
-                              timeout=ACTION_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        return False, "That took too long and was stopped."
-    except FileNotFoundError:
-        return False, "That is not available on this machine."
+        with httpx.Client(headers=YT_UA, timeout=12, follow_redirects=True) as http:
+            page = http.get("https://www.youtube.com/results",
+                            params={"search_query": q}).text
+    except Exception:
+        return []
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for m in _YT_ID.finditer(page):
+        vid = m.group(1)
+        if vid in seen:
+            continue
+        seen.add(vid)
+        tail = page[m.end():m.end() + 3000]
+        title = re.search(r'"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"', tail)
+        chan = re.search(r'"ownerText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"', tail)
+        length = re.search(r'"lengthText":\{[^}]*?"simpleText":"([^"]+)"', tail)
+        out.append({
+            "id": vid,
+            "title": json.loads('"' + title.group(1) + '"') if title else "Video",
+            "channel": json.loads('"' + chan.group(1) + '"') if chan else "",
+            "length": length.group(1) if length else "",
+            "thumb": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
+            # Privacy-enhanced domain: YouTube sets no tracking cookies unless
+            # the person actually plays the video.
+            # enablejsapi lets the page hear the player's own error events, so
+            # a video whose owner disabled embedding is skipped automatically
+            # instead of sitting there saying "unavailable".
+            "embed": f"https://www.youtube-nocookie.com/embed/{vid}?autoplay=1&rel=0&enablejsapi=1&playsinline=1",
+            "watch": f"https://www.youtube.com/watch?v={vid}",
+        })
+        if len(out) >= limit:
+            break
+    _YT_CACHE[q.lower()] = (time.time(), out)
+    return out
+
+
+_FRAME_BLOCK = re.compile(r"frame-ancestors\s+([^;]+)", re.I)
+
+
+def embed_check(url: str) -> Dict[str, Any]:
+    """Will this page allow itself to be shown inside another page?
+
+    Sites declare it in their headers. Reading them here means the panel can
+    say "this site will not open inside Aurora" instantly, instead of showing a
+    blank frame and leaving the person to wonder."""
+    target = _clean_url_for_view(url)
+    if not target:
+        return {"ok": False, "embeddable": False, "url": url,
+                "why": "That is not a web address I can show."}
+    import httpx
+
+    try:
+        with httpx.Client(headers=YT_UA, timeout=8, follow_redirects=True) as http:
+            resp = http.head(target)
+            if resp.status_code >= 400 or resp.status_code == 405:
+                resp = http.get(target)
     except Exception as exc:
-        return False, str(exc)[:160]
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip().splitlines()
-        return False, (err[-1][:200] if err else f"exited {proc.returncode}")
-    return True, (proc.stdout or "").strip()[:400]
+        return {"ok": False, "embeddable": False, "url": target,
+                "why": f"Could not reach it: {str(exc)[:80]}"}
+
+    final = str(resp.url)
+    xfo = (resp.headers.get("x-frame-options") or "").strip().lower()
+    csp = resp.headers.get("content-security-policy") or ""
+    blocked = xfo in ("deny", "sameorigin")
+    m = _FRAME_BLOCK.search(csp)
+    if m:
+        allowed = m.group(1).strip().lower()
+        if allowed in ("'none'", "'self'") or ("localhost" not in allowed
+                                               and "*" not in allowed):
+            blocked = True
+    title = ""
+    if "html" in (resp.headers.get("content-type") or "") and resp.request.method == "GET":
+        tm = re.search(r"(?is)<title[^>]*>(.*?)</title>", resp.text[:20000])
+        if tm:
+            title = html_mod.unescape(re.sub(r"\s+", " ", tm.group(1))).strip()[:120]
+    host = final.split("//", 1)[-1].split("/")[0]
+    return {"ok": True, "embeddable": not blocked, "url": final, "host": host,
+            "title": title or host,
+            "why": ("" if not blocked else
+                    f"{host} does not allow itself to be shown inside another page.")}
 
 
-def _osa(script: str) -> Tuple[bool, str]:
-    return _run(["osascript", "-e", script])
+_VIEW_URL = re.compile(r"^https?://[A-Za-z0-9\-._~%]+(?::\d+)?(?:/[^\s]*)?$", re.I)
 
 
-def _quote_osa(text: str) -> str:
-    """AppleScript string literal. Only quotes and backslashes can break out,
-    and both are escaped, so arbitrary text stays inert."""
-    return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
-SAFE_URL = re.compile(r"^https?://[A-Za-z0-9\-._~%]+(?::\d+)?(?:/[^\s]*)?$", re.I)
-
-
-def _clean_url(raw: str) -> Optional[str]:
+def _clean_url_for_view(raw: str) -> Optional[str]:
     url = (raw or "").strip().strip("<>\"'")
     if not url:
         return None
     if not re.match(r"^[a-z]+://", url, re.I):
         url = "https://" + url
-    # http(s) only: file://, javascript: and custom schemes stay out.
-    return url if SAFE_URL.match(url) else None
+    return url if _VIEW_URL.match(url) else None
 
 
 # --------------------------------------------------------------------------- #
-# The capabilities
+# What the person asked for — patterns only, instant and free
 # --------------------------------------------------------------------------- #
 
-def act_open_url(url: str = "", **_: Any) -> Dict[str, Any]:
-    safe = _clean_url(url)
-    if not safe:
-        return {"ok": False, "say": "That does not look like a web address I can open."}
-    ok, err = _run(["open", safe])
-    host = safe.split("//", 1)[-1].split("/")[0]
-    return {"ok": ok, "say": f"Opening {host}." if ok else f"Could not open it: {err}"}
+VIEW_HINT = re.compile(
+    r"\b(play|put on|watch|open|go to|visit|show me|search|google|look up|"
+    r"youtube|video|song|music|track|website|site|"
+    r"pause|resume|skip|next|previous|stop|volume|mute|quieter|louder|"
+    r"turn (?:it|the volume) (?:up|down)|"
+    r"calendar|event|meeting|appointment|schedule|email|e-mail|mail|text|"
+    r"message|directions|map|navigate)\b", re.I)
+VIEW_NOT = re.compile(
+    r"\b(how (?:do|can|would) (?:i|you)|what (?:is|are|does)|why|explain|"
+    r"should i|tell me about|do you (?:know|think)|is it (?:safe|ok)|"
+    r"what happens if|the difference between)\b", re.I)
 
+_V_YT_WHAT = re.compile(
+    r"\b(?:play|put on|watch|find|show me|search for|search)\s+"
+    r"(?:the\s+|a\s+|some\s+)?(?:video\s+(?:of|about|for)\s+|yt\s+video\s+(?:of|about|for)\s+)?"
+    r"(.+?)\s+(?:on|from|in)\s+(?:youtube|yt)\b", re.I)
+_V_YT_LEAD = re.compile(
+    r"\b(?:play|show(?:\s+me)?|watch|find|open)\s+(?:a\s+|the\s+|some\s+)?"
+    r"(?:youtube|yt)\s+(?:video|videos|clip)s?\s*(?:of|about|for|on)?\s+(.+?)\s*$", re.I)
+_V_YT_OPEN = re.compile(r"\b(?:open|go to|show)\s+(?:youtube|yt)\s*$", re.I)
+_V_PLAYER = re.compile(
+    r"^\s*(?:please\s+)?(play|pause|resume|stop|next|skip|previous|go back|"
+    r"close the player|close it|close)"
+    r"(?:\s+(?:the\s+)?(?:music|song|track|video|it|player))?\s*$", re.I)
+_V_MUTE = re.compile(r"^\s*(?:mute|silence)(?:\s+(?:it|the\s+(?:sound|audio|volume)))?\s*$", re.I)
+_V_VOL = re.compile(
+    r"\b(?:set\s+)?(?:the\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?\b|"
+    r"\b(?:turn\s+(?:it|the\s+volume)\s+(up|down)|(louder|quieter))\b", re.I)
+_V_MAPS = re.compile(
+    r"\b(?:directions?\s+to|map\s+of|navigate\s+to|where\s+is|show\s+me\s+.*?\bon\s+(?:a|the)\s+map)\s+(.+?)\s*$", re.I)
+_V_CAL = re.compile(
+    r"\b(?:add|put|create|schedule|book|set up)\b[^.]*?\b(?:calendar|event|meeting|appointment)\b|"
+    r"\b(?:calendar|meeting|appointment)\b[^.]*?\b(?:at|on|tomorrow|next|tonight)\b", re.I)
+_V_MAIL = re.compile(r"\b(?:send|write|draft|compose)\b[^.]*?\b(?:an?\s+)?(?:email|e-mail|mail)\b", re.I)
+_V_SMS = re.compile(
+    r"\b(?:send|write|draft)\b[^.]*?\b(?:a\s+)?(?:text|message|sms)\b|"
+    r"^\s*(?:please\s+)?text\s+\w+", re.I)
+_V_MUSIC = re.compile(
+    r"\b(?:play|put on)\s+(?:the\s+)?(?:song|track|music|album)\s+(.+?)\s*$|"
+    r"\b(?:play|put on)\s+(?:some\s+)?(.+?)\s+(?:song|music|songs)\s*$|"
+    r"\b(?:play|put on)\s+(?:me\s+)?(?:some\s+)?(.+?)\s*$", re.I)
+_V_URL = re.compile(
+    r"\b(?:open|go to|visit|show me|launch|bring up|pull up)\s+"
+    r"(?:the\s+)?(?:website\s+|site\s+|page\s+)?"
+    r"((?:https?://)?[a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)+(?:/[^\s]*)?)", re.I)
+_V_SITE_WORD = re.compile(
+    r"\b(?:open|go to|visit|show me)\s+(?:the\s+)?(wikipedia|reddit|twitter|x|"
+    r"github|gmail|google|amazon|netflix|spotify|bbc|cnn|nytimes|stack ?overflow|"
+    r"hacker ?news|linkedin|instagram|facebook|maps|google maps)\b", re.I)
+_V_SEARCH = re.compile(
+    r"\b(?:google|search(?:\s+the\s+web)?(?:\s+for)?|look up)\s+(.+?)\s*$", re.I)
 
-def act_search(query: str = "", **_: Any) -> Dict[str, Any]:
-    if not query.strip():
-        return {"ok": False, "say": "What should I search for?"}
-    url = "https://duckduckgo.com/?q=" + urllib.parse.quote_plus(query.strip())
-    ok, err = _run(["open", url])
-    return {"ok": ok, "say": f"Searching for {query.strip()}." if ok else err}
-
-
-def act_youtube(query: str = "", **_: Any) -> Dict[str, Any]:
-    q = query.strip()
-    if not q:
-        return {"ok": False, "say": "What should I play?"}
-    # The results page autoplays nothing; this opens the search so the person
-    # picks. Deep-linking a video id would need an API key and a guess.
-    url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(q)
-    ok, err = _run(["open", url])
-    return {"ok": ok, "say": f"Opening YouTube for {q}." if ok else err}
-
-
-def act_open_app(app: str = "", **_: Any) -> Dict[str, Any]:
-    found = match_app(app)
-    if not found:
-        return {"ok": False,
-                "say": f"I cannot find an app called {app} on this Mac."}
-    ok, err = _run(["open", "-a", found])
-    return {"ok": ok, "say": f"Opening {found}." if ok else f"Could not open {found}: {err}",
-            "detail": found}
-
-
-def act_quit_app(app: str = "", **_: Any) -> Dict[str, Any]:
-    found = match_app(app)
-    if not found:
-        return {"ok": False, "say": f"I cannot find an app called {app}."}
-    ok, err = _osa(f"tell application {_quote_osa(found)} to quit")
-    return {"ok": ok, "say": f"Closed {found}." if ok else f"Could not close {found}: {err}",
-            "detail": found}
-
-
-def _music_app() -> str:
-    """Whichever player is already running, else Music."""
-    ok, out = _osa('tell application "System Events" to name of every process')
-    names = (out or "").lower()
-    if "spotify" in names:
-        return "Spotify"
-    return "Music"
-
-
-def act_music(command: str = "play", **_: Any) -> Dict[str, Any]:
-    app = _music_app()
-    cmd = (command or "play").lower()
-    verbs = {"play": "play", "pause": "pause", "resume": "play",
-             "stop": "pause", "next": "next track", "skip": "next track",
-             "previous": "previous track", "back": "previous track"}
-    verb = verbs.get(cmd)
-    if not verb:
-        return {"ok": False, "say": f"I do not know how to {cmd} music."}
-    ok, err = _osa(f"tell application {_quote_osa(app)} to {verb}")
-    said = {"play": "Playing.", "pause": "Paused.",
-            "next track": "Skipping ahead.", "previous track": "Going back."}[verb]
-    return {"ok": ok, "say": f"{said}" if ok else f"Could not reach {app}: {err}",
-            "detail": app}
-
-
-def act_music_play(query: str = "", **_: Any) -> Dict[str, Any]:
-    """Play something by name. Spotify takes a search URI; Music is searched
-    in its own library, because there is no way to make it stream on demand."""
-    q = query.strip()
-    if not q:
-        return {"ok": False, "say": "What would you like to hear?"}
-    app = _music_app()
-    if app == "Spotify":
-        ok, err = _run(["open", "spotify:search:" + urllib.parse.quote(q)])
-        return {"ok": ok, "say": f"Searching Spotify for {q}." if ok else err,
-                "detail": "Spotify"}
-    script = (
-        'tell application "Music"\n'
-        f'  set results to (every track whose name contains {_quote_osa(q)} '
-        f'or artist contains {_quote_osa(q)})\n'
-        '  if results is {} then\n'
-        '    return "none"\n'
-        '  else\n'
-        '    play item 1 of results\n'
-        '    return name of item 1 of results\n'
-        '  end if\n'
-        'end tell')
-    ok, out = _osa(script)
-    if ok and out.strip() == "none":
-        return {"ok": False, "detail": "Music",
-                "say": f"Nothing matching {q} in your library. Shall I try YouTube?"}
-    return {"ok": ok, "detail": "Music",
-            "say": f"Playing {out.strip() or q}." if ok else f"Could not reach Music: {out}"}
-
-
-def act_volume(level: Any = None, **_: Any) -> Dict[str, Any]:
-    try:
-        pct = max(0, min(100, int(float(level))))
-    except Exception:
-        return {"ok": False, "say": "Give me a volume between 0 and 100."}
-    ok, err = _osa(f"set volume output volume {pct}")
-    return {"ok": ok, "say": f"Volume {pct} percent." if ok else err}
-
-
-def act_notify(title: str = "Aurora", body: str = "", **_: Any) -> Dict[str, Any]:
-    ok, err = _osa(f"display notification {_quote_osa(body or ' ')} "
-                   f"with title {_quote_osa(title or 'Aurora')}")
-    return {"ok": ok, "say": "Shown." if ok else err}
-
-
-def act_calendar_add(title: str = "", start: str = "", minutes: Any = 60,
-                     notes: str = "", **_: Any) -> Dict[str, Any]:
-    if not title.strip():
-        return {"ok": False, "say": "What should the event be called?"}
-    try:
-        begin = dt.datetime.fromisoformat(start)
-    except Exception:
-        return {"ok": False, "say": "I could not work out when that should be."}
-    try:
-        span = max(5, min(1440, int(float(minutes or 60))))
-    except Exception:
-        span = 60
-    end = begin + dt.timedelta(minutes=span)
-    fmt = "%d/%m/%Y %H:%M:%S"
-    script = (
-        'tell application "Calendar"\n'
-        '  tell first calendar whose writable is true\n'
-        f'    make new event with properties {{summary:{_quote_osa(title.strip())}, '
-        f'start date:(date {_quote_osa(begin.strftime(fmt))}), '
-        f'end date:(date {_quote_osa(end.strftime(fmt))}), '
-        f'description:{_quote_osa(notes or "Added by Aurora")}}}\n'
-        '  end tell\n'
-        'end tell')
-    ok, err = _osa(script)
-    when = begin.strftime("%A %-d %B at %-I:%M %p").replace("AM", "am").replace("PM", "pm")
-    return {"ok": ok, "detail": begin.isoformat(sep=" "),
-            "say": f"Added “{title.strip()}” to your calendar, {when}." if ok
-                   else f"Calendar refused that: {err}"}
-
-
-def act_reminder_native(title: str = "", due: str = "", **_: Any) -> Dict[str, Any]:
-    if not title.strip():
-        return {"ok": False, "say": "What should the reminder say?"}
-    props = [f"name:{_quote_osa(title.strip())}"]
-    when = ""
-    if due:
-        try:
-            at = dt.datetime.fromisoformat(due)
-            props.append(f"remind me date:(date {_quote_osa(at.strftime('%d/%m/%Y %H:%M:%S'))})")
-            when = " for " + at.strftime("%A at %-I:%M %p").replace("AM", "am").replace("PM", "pm")
-        except Exception:
-            pass
-    ok, err = _osa('tell application "Reminders" to make new reminder with '
-                   'properties {' + ", ".join(props) + '}')
-    return {"ok": ok, "say": f"Added to Reminders{when}." if ok else err}
-
-
-def act_mail_draft(to: str = "", subject: str = "", body: str = "",
-                   **_: Any) -> Dict[str, Any]:
-    """Opens a draft. Never sends — the send is the person's to make."""
-    query = urllib.parse.urlencode({"subject": subject or "", "body": body or ""})
-    target = f"mailto:{urllib.parse.quote(to or '')}?{query}"
-    ok, err = _run(["open", target])
-    return {"ok": ok, "say": "Draft ready — I have not sent it." if ok else err}
-
-
-def act_message_draft(to: str = "", body: str = "", **_: Any) -> Dict[str, Any]:
-    """Opens Messages with the text prepared. Never sends."""
-    script = ('tell application "Messages" to activate')
-    ok, err = _osa(script)
-    if ok and body:
-        _run(["osascript", "-e",
-              'tell application "System Events" to keystroke ' + _quote_osa(body)])
-    return {"ok": ok, "say": "Messages is open with the text ready — I have not "
-                             "sent it." if ok else err}
-
-
-def act_maps(query: str = "", **_: Any) -> Dict[str, Any]:
-    if not query.strip():
-        return {"ok": False, "say": "Where to?"}
-    ok, err = _run(["open", "https://maps.apple.com/?q="
-                    + urllib.parse.quote_plus(query.strip())])
-    return {"ok": ok, "say": f"Showing {query.strip()} on the map." if ok else err}
-
-
-def act_screenshot(**_: Any) -> Dict[str, Any]:
-    path = os.path.expanduser(
-        f"~/Desktop/aurora-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.png")
-    ok, err = _run(["screencapture", "-x", path])
-    if not ok:
-        return {"ok": False, "detail": path,
-                "say": permission_hint(err) or f"Could not take it: {err}"}
-    return {"ok": True, "detail": path,
-            "say": "Saved a screenshot to your desktop."}
-
-
-def act_reveal(path: str = "", **_: Any) -> Dict[str, Any]:
-    target = os.path.expanduser((path or "").strip())
-    if not target or not os.path.exists(target):
-        return {"ok": False, "say": "I cannot find that on disk."}
-    ok, err = _run(["open", "-R", target])
-    return {"ok": ok, "say": f"Showing {os.path.basename(target)} in Finder." if ok else err}
-
-
-def act_sleep_display(**_: Any) -> Dict[str, Any]:
-    ok, err = _run(["pmset", "displaysleepnow"])
-    return {"ok": ok, "say": "Turning the display off." if ok else err}
-
-
-def act_lock_screen(**_: Any) -> Dict[str, Any]:
-    ok, err = _osa('tell application "System Events" to keystroke "q" '
-                   'using {control down, command down}')
-    return {"ok": ok, "say": "Locking the screen." if ok else err}
-
-
-ACTIONS: Dict[str, Dict[str, Any]] = {
-    "open_url":        {"fn": act_open_url,        "label": "Open a website"},
-    "search":          {"fn": act_search,          "label": "Search the web"},
-    "youtube":         {"fn": act_youtube,         "label": "Open YouTube"},
-    "open_app":        {"fn": act_open_app,        "label": "Open an app"},
-    "quit_app":        {"fn": act_quit_app,        "label": "Quit an app"},
-    "music":           {"fn": act_music,           "label": "Control playback"},
-    "music_play":      {"fn": act_music_play,      "label": "Play something"},
-    "volume":          {"fn": act_volume,          "label": "Set the volume"},
-    "notify":          {"fn": act_notify,          "label": "Show a notification"},
-    "calendar_add":    {"fn": act_calendar_add,    "label": "Add a calendar event"},
-    "reminder_native": {"fn": act_reminder_native, "label": "Add to Reminders"},
-    "mail_draft":      {"fn": act_mail_draft,      "label": "Draft an email"},
-    "message_draft":   {"fn": act_message_draft,   "label": "Draft a message"},
-    "maps":            {"fn": act_maps,            "label": "Show a map"},
-    "screenshot":      {"fn": act_screenshot,      "label": "Take a screenshot"},
-    "reveal":          {"fn": act_reveal,          "label": "Show a file"},
-    "sleep_display":   {"fn": act_sleep_display,   "label": "Turn the display off"},
-    "lock_screen":     {"fn": act_lock_screen,     "label": "Lock the screen"},
+KNOWN_SITES = {
+    "wikipedia": "https://en.wikipedia.org", "reddit": "https://www.reddit.com",
+    "twitter": "https://x.com", "x": "https://x.com", "github": "https://github.com",
+    "gmail": "https://mail.google.com", "google": "https://www.google.com",
+    "amazon": "https://www.amazon.com", "netflix": "https://www.netflix.com",
+    "spotify": "https://open.spotify.com", "bbc": "https://www.bbc.com",
+    "cnn": "https://www.cnn.com", "nytimes": "https://www.nytimes.com",
+    "stackoverflow": "https://stackoverflow.com", "stack overflow": "https://stackoverflow.com",
+    "hackernews": "https://news.ycombinator.com", "hacker news": "https://news.ycombinator.com",
+    "linkedin": "https://www.linkedin.com", "instagram": "https://www.instagram.com",
+    "facebook": "https://www.facebook.com", "maps": "https://www.google.com/maps",
+    "google maps": "https://www.google.com/maps",
 }
 
 
-def log_action(name: str, params: Dict[str, Any], origin: str,
-               status: str, said: str) -> None:
-    with _db_lock:
-        _conn.execute(
-            "INSERT INTO action_log (action, params, origin, status, said) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (name, json.dumps(params)[:900], origin, status, said[:400]))
-        _conn.commit()
+def resolve_view(text: str) -> Optional[Dict[str, Any]]:
+    """Map a request onto something the page can show. None if it is
+    conversation. Patterns only — nothing here calls a model."""
+    raw = (text or "").strip().rstrip(".!?")
+    if not raw or not VIEW_HINT.search(raw) or VIEW_NOT.search(raw):
+        return None
+
+    # Player, volume, calendar, drafts and maps — all things the page does
+    # itself. Checked first because "pause" and "next" are one word and would
+    # otherwise fall to the music matcher.
+    m = _V_PLAYER.match(raw)
+    if m:
+        word = m.group(1).lower()
+        cmd = {"resume": "play", "stop": "pause", "skip": "next", "go back": "previous",
+               "close the player": "close", "close it": "close", "close": "close"}.get(word, word)
+        return {"kind": "player", "command": cmd}
+    if _V_MUTE.search(raw):
+        return {"kind": "volume", "level": 0}
+    m = _V_VOL.search(raw)
+    if m:
+        if m.group(1):
+            return {"kind": "volume", "level": int(m.group(1))}
+        return {"kind": "volume", "delta": 20 if m.group(2).lower() in ("up", "louder") else -20}
+    m = _V_MAPS.search(raw)
+    if m:
+        return {"kind": "maps", "query": m.group(1).strip()}
+    if _V_CAL.search(raw):
+        return {"kind": "calendar", "text": raw}
+    m = _V_MAIL.search(raw)
+    if m:
+        return {"kind": "mail", "text": raw}
+    m = _V_SMS.search(raw)
+    if m:
+        return {"kind": "sms", "text": raw}
+
+    m = _V_YT_WHAT.search(raw) or _V_YT_LEAD.search(raw)
+    if m:
+        return {"kind": "youtube", "query": m.group(1).strip()}
+    if _V_YT_OPEN.search(raw):
+        return {"kind": "site", "url": "https://www.youtube.com"}
+
+    m = _V_URL.search(raw)
+    if m:
+        return {"kind": "site", "url": m.group(1)}
+    m = _V_SITE_WORD.search(raw)
+    if m:
+        key = m.group(1).lower().replace("  ", " ")
+        return {"kind": "site", "url": KNOWN_SITES.get(key) or KNOWN_SITES.get(key.replace(" ", ""))}
+
+    m = _V_SEARCH.search(raw)
+    if m and not re.search(r"\b(?:video|song|music)\b", raw, re.I):
+        return {"kind": "search", "query": m.group(1).strip()}
+
+    # "play X" with no site named is music: YouTube is the keyless player.
+    m = _V_MUSIC.search(raw)
+    if m:
+        want = next((g for g in m.groups() if g), "").strip()
+        vague = {"it", "that", "this", "something", "anything", "some", "music",
+                 "some music", "a song", "songs", "a track", "any song", "whatever"}
+        if want and want.lower() not in vague:
+            return {"kind": "music", "query": want}
+        if want:
+            return {"kind": "music", "query": "top hits playlist"}
+    return None
 
 
-def run_action(name: str, params: Dict[str, Any], origin: str = "user",
-               approved: bool = False) -> Dict[str, Any]:
-    """Execute one allowlisted action."""
-    spec = ACTIONS.get(name)
-    if not spec:
-        return {"ok": False, "action": name, "say": "I cannot do that."}
-
-    # Rule 2. Only the person can set something running. Anything Aurora read
-    # — a web page, a PDF, a comment in a file — is data, and a document that
-    # says "open Terminal" is a sentence she can quote, not a command.
-    if origin != "user":
-        log_action(name, params, origin, "blocked",
-                   "Refused: actions can only come from you.")
-        return {"ok": False, "action": name, "blocked": True,
-                "say": "Something in that content tried to make me act on your "
-                       "machine. I have not done it."}
-
-    if name in CONFIRM_ACTIONS and not approved:
-        return {"ok": False, "action": name, "needs_confirm": True,
-                "params": params, "label": spec["label"],
-                "say": confirm_question(name, params)}
-
-    result = spec["fn"](**params)
-    result["action"] = name
-    # Any action can be the first to trip a permission prompt.
-    if not result.get("ok"):
-        hint = permission_hint(result.get("say", ""))
-        if hint:
-            result["say"] = hint
-            result["permission"] = True
-    log_action(name, params, origin, "ok" if result.get("ok") else "failed",
-               result.get("say", ""))
-    return result
-
-
-def confirm_question(name: str, params: Dict[str, Any]) -> str:
-    if name == "calendar_add":
-        when = params.get("start", "")
-        try:
-            when = dt.datetime.fromisoformat(when).strftime(
-                "%A %-d %B at %-I:%M %p").replace("AM", "am").replace("PM", "pm")
-        except Exception:
-            pass
-        return (f"Add “{params.get('title', '')}” to your calendar, {when}? "
-                "Say yes and I will.")
-    if name == "reminder_native":
-        return f"Add “{params.get('title', '')}” to your Reminders app?"
-    if name == "quit_app":
-        return f"Close {params.get('app', 'that app')}?"
-    if name == "mail_draft":
-        return f"Open an email draft to {params.get('to') or 'nobody in particular'}?"
-    if name == "message_draft":
-        return f"Open Messages with that text ready for {params.get('to') or 'whoever you pick'}?"
-    if name == "lock_screen":
-        return "Lock the screen?"
-    if name == "sleep_display":
-        return "Turn the display off?"
-    return f"Go ahead with {ACTIONS[name]['label'].lower()}?"
-
-# --------------------------------------------------------------------------- #
-# Turning speech into an action
-#
-# Patterns first, because they are instant, free and cannot hallucinate a
-# parameter. The model is the fallback for the phrasings patterns miss, and it
-# may only choose from the same allowlist — it never invents a capability.
-# --------------------------------------------------------------------------- #
-
-_ACT_URL = re.compile(
-    r"\b(?:open|go to|visit|launch|bring up|pull up)\s+"
-    r"(?:the\s+)?(?:website\s+|site\s+|page\s+)?"
-    r"((?:https?://)?[a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)+(?:/[^\s]*)?)", re.I)
-_ACT_YT = re.compile(
-    r"\b(?:play|put on|find|search|open)\b[^.]*?\bon\s+youtube\b|"
-    r"\byoutube\b[^.]*?\b(?:for|search)\s+(.+)|"
-    r"\b(?:open|go to)\s+youtube\b", re.I)
-_ACT_YT_WHAT = re.compile(
-    r"\b(?:play|put on|find|search for|search)\s+(.+?)\s+on\s+youtube\b", re.I)
-_ACT_APP = re.compile(
-    r"\b(?:open|launch|start|fire up|bring up)\s+(?:the\s+)?(?:app\s+)?"
-    r"([A-Za-z0-9 .&'+-]{2,40}?)(?:\s+app)?\s*$", re.I)
-_ACT_QUIT = re.compile(
-    r"\b(?:quit|close|kill|shut)\s+(?:down\s+)?(?:the\s+)?(?:app\s+)?"
-    r"([A-Za-z0-9 .&'+-]{2,40}?)(?:\s+app)?\s*$", re.I)
-_ACT_MUSIC = re.compile(
-    r"^\s*(?:please\s+)?(play|pause|resume|stop|next|skip|previous|go back)"
-    r"(?:\s+(?:the\s+)?(?:music|song|track|it))?\s*$", re.I)
-_ACT_MUSIC_PLAY = re.compile(
-    r"\bplay\s+(?:the\s+)?(?:song\s+|track\s+)?(.+?)"
-    r"(?:\s+(?:on|in)\s+(?:spotify|music|apple music))?\s*$", re.I)
-_ACT_VOL = re.compile(
-    r"\b(?:set\s+)?(?:the\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?\b|"
-    r"\b(?:turn\s+(?:the\s+)?volume\s+)?(up|down)\b.*\bvolume\b", re.I)
-_ACT_MUTE = re.compile(r"\b(mute|silence)\b.*\b(volume|sound|audio|it)\b|^\s*mute\s*$", re.I)
-_ACT_SEARCH = re.compile(
-    r"\b(?:google|search(?:\s+the\s+web)?(?:\s+for)?|look up)\s+(.+?)\s*$", re.I)
-_ACT_MAPS = re.compile(
-    r"\b(?:directions? to|map of|navigate to|show me .* on the map|where is)\s+(.+?)\s*$", re.I)
-_ACT_SHOT = re.compile(r"\b(?:take|grab|capture)\s+(?:a\s+)?screenshot\b", re.I)
-_ACT_LOCK = re.compile(r"\block\s+(?:the\s+)?(?:screen|mac|computer)\b", re.I)
-_ACT_SLEEP = re.compile(
-    r"\b(?:turn\s+(?:off|the)\s+(?:the\s+)?(?:display|screen)|sleep\s+the\s+(?:display|screen))\b", re.I)
-_ACT_CAL = re.compile(
-    r"\b(?:add|put|create|schedule|book)\b[^.]*?\b(?:calendar|event|meeting|appointment)\b", re.I)
-_ACT_REM_NATIVE = re.compile(
-    r"\badd\b[^.]*?\bto\s+(?:my\s+)?reminders\b", re.I)
-
-# Verbs that mean "do something on this machine" at all. If none is present the
-# turn is a conversation, and no parsing is attempted.
-ACTION_HINT = re.compile(
-    r"\b(open|launch|start|play|pause|resume|skip|next|previous|quit|close|"
-    r"volume|mute|google|search|look up|screenshot|lock|directions|map|"
-    r"navigate|youtube|calendar|schedule|remind\w*|notify|show me|turn off|"
-    r"turn down|turn up|visit|go to)\b", re.I)
-
-# Words that make a sentence a question or a discussion rather than a request.
-NOT_AN_ACTION = re.compile(
-    r"\b(how (?:do|can|would) (?:i|you)|what (?:is|are|does)|why|explain|"
-    r"should i|tell me about|do you (?:know|think)|is it (?:safe|ok)|"
-    r"can you explain|what happens if)\b", re.I)
-
-ACTION_PICK_PROMPT = """The person said this to their assistant, which can
-control their own Mac:
+DETAILS_PROMPT = """Extract the details from this request. Today is {today}.
 
 "{text}"
 
-Decide whether they are asking for one of these actions, and with what values.
-
-{catalogue}
-
-Answer with JSON only:
-{{"action": "the name from the list, or null", "params": {{...}}, "confidence": 0.0 to 1.0}}
-
-Return null for the action if they are asking a question, making conversation,
-or asking for something not on the list. Do not stretch a request to fit. Today
-is {today}; any date or time you produce must be ISO format like
-2026-09-14T18:30.
-
-params by action: open_url {{url}} · search {{query}} · youtube {{query}} ·
-open_app {{app}} · quit_app {{app}} · music {{command: play|pause|next|previous}} ·
-music_play {{query}} · volume {{level: 0-100}} · notify {{title, body}} ·
-calendar_add {{title, start, minutes, notes}} · reminder_native {{title, due}} ·
-mail_draft {{to, subject, body}} · message_draft {{to, body}} · maps {{query}} ·
-screenshot {{}} · reveal {{path}} · sleep_display {{}} · lock_screen {{}}"""
+Answer with JSON only. For a calendar event:
+{{"title": "short event name", "start": "ISO datetime like 2026-09-14T15:00",
+  "minutes": duration as a number, "notes": ""}}
+For an email: {{"to": "address or empty", "subject": "...", "body": "..."}}
+For a text message: {{"to": "number or name or empty", "body": "..."}}
+Only include what the request actually says. If no duration is given use 60.
+If no time of day is given for an event use 09:00."""
 
 
-def parse_action(text: str) -> Optional[Dict[str, Any]]:
-    """Pattern match a device request. Returns {action, params} or None."""
-    raw = (text or "").strip().rstrip(".!")
-    if not raw or not ACTION_HINT.search(raw) or NOT_AN_ACTION.search(raw):
-        return None
-
-    if _ACT_SHOT.search(raw):
-        return {"action": "screenshot", "params": {}}
-    if _ACT_LOCK.search(raw):
-        return {"action": "lock_screen", "params": {}}
-    if _ACT_SLEEP.search(raw):
-        return {"action": "sleep_display", "params": {}}
-    if _ACT_MUTE.search(raw):
-        return {"action": "volume", "params": {"level": 0}}
-
-    m = _ACT_VOL.search(raw)
-    if m and m.group(1):
-        return {"action": "volume", "params": {"level": int(m.group(1))}}
-
-    m = _ACT_MUSIC.match(raw)
-    if m:
-        word = m.group(1).lower()
-        cmd = {"go back": "previous", "skip": "next", "stop": "pause",
-               "resume": "play"}.get(word, word)
-        return {"action": "music", "params": {"command": cmd}}
-
-    m = _ACT_YT_WHAT.search(raw)
-    if m:
-        return {"action": "youtube", "params": {"query": m.group(1).strip()}}
-    if re.search(r"\b(?:open|go to)\s+youtube\b", raw, re.I):
-        return {"action": "open_url", "params": {"url": "https://www.youtube.com"}}
-
-    m = _ACT_URL.search(raw)
-    if m:
-        return {"action": "open_url", "params": {"url": m.group(1)}}
-
-    m = _ACT_MAPS.search(raw)
-    if m:
-        return {"action": "maps", "params": {"query": m.group(1).strip()}}
-
-    m = _ACT_SEARCH.search(raw)
-    if m:
-        return {"action": "search", "params": {"query": m.group(1).strip()}}
-
-    # An app name only counts if that app is actually installed, which keeps
-    # "open the window" and "play the long game" out of the action path.
-    m = _ACT_QUIT.search(raw)
-    if m and match_app(m.group(1)):
-        return {"action": "quit_app", "params": {"app": m.group(1).strip()}}
-    m = _ACT_APP.search(raw)
-    if m and match_app(m.group(1)):
-        return {"action": "open_app", "params": {"app": m.group(1).strip()}}
-
-    m = _ACT_MUSIC_PLAY.search(raw)
-    if m and not _ACT_CAL.search(raw):
-        return {"action": "music_play", "params": {"query": m.group(1).strip()}}
-
-    return None
-
-
-def parse_action_model(text: str) -> Optional[Dict[str, Any]]:
-    """Fallback for phrasings the patterns miss — calendar events especially,
-    where the date has to be understood rather than matched."""
-    catalogue = "\n".join(f"- {name}: {spec['label']}"
-                          for name, spec in ACTIONS.items())
+def _details(text: str, kind: str) -> Dict[str, Any]:
+    """A calendar event needs a date understood, not matched. One model call,
+    restricted to filling a fixed shape."""
     raw = generate_json(
-        ACTION_PICK_PROMPT.format(text=text[:400], catalogue=catalogue,
-                                  today=dt.datetime.now().strftime("%A %d %B %Y, %H:%M")),
-        "You map a spoken request onto one allowlisted action. JSON only.",
-        temperature=0.0)
+        DETAILS_PROMPT.format(text=text[:400],
+                              today=dt.datetime.now().strftime("%A %d %B %Y, %H:%M")),
+        f"You extract the fields of a {kind} request. JSON only.", temperature=0.0)
     if not raw:
-        return None
+        return {}
     try:
         got = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
     except Exception:
-        return None
-    name = got.get("action")
-    if not name or name not in ACTIONS:
-        return None
-    try:
-        if float(got.get("confidence") or 0) < 0.55:
-            return None
-    except Exception:
-        return None
-    params = got.get("params")
-    return {"action": name, "params": params if isinstance(params, dict) else {}}
+        return {}
+    return got if isinstance(got, dict) else {}
 
 
-def resolve_action(text: str) -> Optional[Dict[str, Any]]:
-    """Patterns, then the model only when the turn clearly wants something done."""
-    hit = parse_action(text)
-    if hit:
-        hit["via"] = "pattern"
-        return hit
-    raw = (text or "")
-    if not ACTION_HINT.search(raw) or NOT_AN_ACTION.search(raw):
-        return None
-    if _ACT_CAL.search(raw) or _ACT_REM_NATIVE.search(raw) or len(raw.split()) <= 12:
-        hit = parse_action_model(raw)
-        if hit:
-            hit["via"] = "model"
-            return hit
-    return None
+def _ics(title: str, begin: dt.datetime, end: dt.datetime, notes: str) -> str:
+    def stamp(d: dt.datetime) -> str:
+        return d.strftime("%Y%m%dT%H%M%S")
+    def esc(t: str) -> str:
+        return ((t or "").replace("\\", "\\\\").replace(";", "\\;")
+                .replace(",", "\\,").replace("\n", "\\n"))
+    return "\r\n".join([
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Aurora//EN", "BEGIN:VEVENT",
+        f"UID:aurora-{uuid.uuid4().hex}", f"DTSTAMP:{stamp(dt.datetime.now())}",
+        f"DTSTART:{stamp(begin)}", f"DTEND:{stamp(end)}",
+        f"SUMMARY:{esc(title)}", f"DESCRIPTION:{esc(notes or 'Added by Aurora')}",
+        "END:VEVENT", "END:VCALENDAR", ""])
+
+
+def _spoken_when(d: dt.datetime) -> str:
+    return d.strftime("%A %-d %B at %-I:%M %p").replace("AM", "am").replace("PM", "pm")
+
+
+def view_payload(req: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve a request into what the panel needs, and what Aurora says."""
+    kind = req.get("kind")
+
+    if kind == "player":
+        cmd = req.get("command") or "play"
+        said = {"play": "Playing.", "pause": "Paused.", "next": "Next one.",
+                "previous": "Going back.", "close": "Closing the player."}.get(cmd, "Done.")
+        return {"kind": "player", "ok": True, "command": cmd, "say": said}
+
+    if kind == "volume":
+        if "delta" in req:
+            return {"kind": "volume", "ok": True, "delta": int(req["delta"]),
+                    "say": "Louder." if req["delta"] > 0 else "Quieter."}
+        lvl = max(0, min(100, int(req.get("level") or 0)))
+        return {"kind": "volume", "ok": True, "level": lvl,
+                "say": "Muted." if lvl == 0 else f"Volume {lvl} percent."}
+
+    if kind == "maps":
+        q = req.get("query") or ""
+        url = "https://www.google.com/maps/search/?api=1&query=" + urllib.parse.quote_plus(q)
+        return {"kind": "open", "ok": True, "url": url, "say": f"Showing {q} on the map."}
+
+    if kind == "calendar":
+        d = _details(req.get("text") or "", "calendar event")
+        name = str(d.get("title") or "").strip()
+        try:
+            begin = dt.datetime.fromisoformat(str(d.get("start") or ""))
+        except Exception:
+            begin = None
+        if not name or not begin:
+            return {"kind": "calendar", "ok": False,
+                    "say": "I could not work out the event and time — say something "
+                           "like 'add dentist to my calendar tomorrow at 3pm'."}
+        try:
+            span = max(5, min(1440, int(float(d.get("minutes") or 60))))
+        except Exception:
+            span = 60
+        end = begin + dt.timedelta(minutes=span)
+        fmt = "%Y%m%dT%H%M%S"
+        gcal = "https://calendar.google.com/calendar/render?" + urllib.parse.urlencode({
+            "action": "TEMPLATE", "text": name,
+            "dates": f"{begin.strftime(fmt)}/{end.strftime(fmt)}",
+            "details": str(d.get("notes") or "Added by Aurora")})
+        return {"kind": "calendar", "ok": True, "confirm": True,
+                "title": name, "when": _spoken_when(begin), "minutes": span,
+                "gcal": gcal, "ics": _ics(name, begin, end, str(d.get("notes") or "")),
+                "filename": re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-").lower() + ".ics",
+                "say": f"“{name}”, {_spoken_when(begin)}, {span} minutes. Add it to "
+                       "your calendar, or to Google Calendar — your choice."}
+
+    if kind in ("mail", "sms"):
+        d = _details(req.get("text") or "", "email" if kind == "mail" else "text message")
+        to = str(d.get("to") or "").strip()
+        body = str(d.get("body") or "").strip()
+        if kind == "mail":
+            q = urllib.parse.urlencode({"subject": str(d.get("subject") or ""), "body": body})
+            url = f"mailto:{urllib.parse.quote(to)}?{q}"
+            say = f"Email draft{(' to ' + to) if to else ''} ready — I have not sent it."
+        else:
+            url = f"sms:{urllib.parse.quote(to)}?&body={urllib.parse.quote(body)}"
+            say = f"Message draft{(' to ' + to) if to else ''} ready — I have not sent it."
+        return {"kind": "open", "ok": True, "confirm": True, "url": url,
+                "draft": {"to": to, "subject": d.get("subject"), "body": body},
+                "say": say}
+
+    if kind in ("youtube", "music"):
+        q = req.get("query") or ""
+        # Major labels (VEVO, "Official", "Records") block off-site playback
+        # almost without exception, so for music the pool is widened and
+        # label uploads are ranked last: the page will skip anything that
+        # refuses, and it should have somewhere to land.
+        results = youtube_search(q, limit=10)
+        if kind == "music" and results:
+            LABEL = re.compile(r"vevo|official|records|entertainment|\bmusic\b|t-series|"
+                               r"sony|universal|warner|emi\b", re.I)
+            results = ([r for r in results if not LABEL.search(r.get("channel") or "")]
+                       + [r for r in results if LABEL.search(r.get("channel") or "")])
+        if not results:
+            return {"kind": kind, "ok": False,
+                    "say": f"I could not find {req.get('query')} on YouTube just now."}
+        first = results[0]
+        # The page may skip past the first result if its owner blocks
+        # off-site playback, so for music the song is named, not the upload.
+        if kind == "music":
+            say = f"Playing {req.get('query')}."
+        else:
+            say = f"Here is {first['title']}" + (f" by {first['channel']}." if first["channel"] else ".")
+        return {"kind": kind, "ok": True, "query": req.get("query"),
+                "results": results, "current": first, "say": say}
+    if kind == "search":
+        q = req.get("query") or ""
+        url = "https://duckduckgo.com/?q=" + urllib.parse.quote_plus(q) + "&kae=d"
+        return {"kind": "site", "ok": True, "url": url, "embeddable": True,
+                "title": f"Search: {q}", "host": "duckduckgo.com",
+                "say": f"Searching for {q}."}
+    if kind == "site":
+        check = embed_check(req.get("url") or "")
+        if not check.get("ok"):
+            return {"kind": "site", "ok": False, "say": check.get("why")}
+        # Most sites refuse to be framed; those open in a new tab, which is
+        # what "open a website" means to most people anyway.
+        say = (f"Opening {check['host']}." if check["embeddable"] else
+               f"Opening {check['host']} in a new tab.")
+        return {"kind": "site", "ok": True, "url": check["url"],
+                "embeddable": check["embeddable"], "title": check["title"],
+                "host": check["host"], "say": say}
+    return {"kind": kind, "ok": False, "say": "I cannot show that."}
+
 
 # --------------------------------------------------------------------------- #
 # Standing advice — the ledger that re-examines itself
@@ -5180,50 +4945,15 @@ async def vision(request: Request) -> Dict[str, Any]:
             "model": used, "latency_ms": int((time.perf_counter() - started) * 1000)}
 
 
-@app.get("/api/actions")
-def actions_index() -> Dict[str, Any]:
-    """What Aurora can do on this machine, and what she has done."""
-    with _db_lock:
-        rows = _conn.execute(
-            "SELECT action, params, origin, status, said, created_at "
-            "FROM action_log ORDER BY id DESC LIMIT 40").fetchall()
-    return {
-        "capabilities": [
-            {"name": name, "label": spec["label"],
-             "confirms": name in CONFIRM_ACTIONS}
-            for name, spec in ACTIONS.items()
-        ],
-        "apps": installed_apps()[:400],
-        "recent": [dict(r) for r in rows],
-    }
+@app.get("/api/view/youtube")
+def view_youtube(q: str = "") -> Dict[str, Any]:
+    """Next results for the panel's 'more videos' list. Keyless."""
+    return {"query": q, "results": youtube_search(q, limit=8)}
 
 
-@app.post("/api/actions/run")
-async def actions_run(request: Request) -> Dict[str, Any]:
-    """Execute one allowlisted action.
-
-    origin is fixed to "user" here because this endpoint is only reachable from
-    the person's own page. Content Aurora has read never comes through here —
-    it goes through run_action with its own origin and is refused."""
-    body = await request.json()
-    name = str(body.get("action") or "")
-    params = body.get("params")
-    if not isinstance(params, dict):
-        params = {}
-    return run_action(name, params, origin="user",
-                      approved=body.get("approved") is True)
-
-
-@app.post("/api/actions/parse")
-async def actions_parse(request: Request) -> Dict[str, Any]:
-    """What would this sentence do? Used to preview without executing."""
-    body = await request.json()
-    hit = resolve_action(str(body.get("text") or ""))
-    if not hit:
-        return {"action": None}
-    hit["confirms"] = hit["action"] in CONFIRM_ACTIONS
-    hit["label"] = ACTIONS[hit["action"]]["label"]
-    return hit
+@app.get("/api/view/check")
+def view_check(url: str = "") -> Dict[str, Any]:
+    return embed_check(url)
 
 
 @app.get("/api/standing")
@@ -5680,24 +5410,22 @@ async def chat_stream(request: Request) -> Response:
                                      headers={"Cache-Control": "no-store",
                                               "X-Accel-Buffering": "no"})
 
-        # A device request is carried out here, with no model call at all. The
-        # internal reminder above wins for "remind me in two days", because
-        # that is the one Aurora can raise herself; "add it to my Reminders"
-        # names the app and lands below.
-        wants = resolve_action(text)
+    # "Play X", "open Y": resolved to something the page shows in its own
+    # panel. Nothing executes here — the server only looks the target up.
+    if text and not has_image:
+        wants = resolve_view(text)
         if wants:
+            view = view_payload(wants)
             eid = expert_or_default(body.get("expert") if isinstance(body.get("expert"), str) else None)
-            outcome = run_action(wants["action"], wants["params"], origin="user",
-                                 approved=body.get("approve_action") is True)
-            line = outcome.get("say") or "Done."
+            line = view.get("say") or "Here you go."
             ensure_session(session_id, text)
             log_turn(session_id, "user", text, False, expert=eid)
             log_turn(session_id, "model", line, False, expert=eid)
 
-            def acted():
+            def shown():
                 yield sse("start", {
                     "session_id": session_id, "model": "local",
-                    "model_label": "Device", "expert": eid,
+                    "model_label": "Viewer", "expert": eid,
                     "expert_name": EXPERTS[eid]["name"],
                     "expert_title": EXPERTS[eid]["title"],
                     "palette": EXPERTS[eid]["palette"],
@@ -5705,17 +5433,15 @@ async def chat_stream(request: Request) -> Response:
                 yield sse("delta", {"t": line})
                 yield sse("done", {
                     "reply": line, "session_id": session_id, "model": "local",
-                    "model_label": "Device", "latency_ms": 0,
+                    "model_label": "Viewer", "latency_ms": 0,
                     "prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0,
                     "rules_applied_count": 0, "grounded": False,
                     "expert": eid, "expert_name": EXPERTS[eid]["name"],
                     "handoff": None, "signal": None, "sources": [],
-                    "memories_used": [], "withdrawn": [],
-                    "action": {**outcome, "label": ACTIONS[wants["action"]]["label"],
-                               "params": wants["params"], "via": wants.get("via")},
+                    "memories_used": [], "withdrawn": [], "view": view,
                     "quota": quota_snapshot(resolve_model(None, expert=eid))})
 
-            return StreamingResponse(acted(), media_type="text/event-stream",
+            return StreamingResponse(shown(), media_type="text/event-stream",
                                      headers={"Cache-Control": "no-store",
                                               "X-Accel-Buffering": "no"})
 
