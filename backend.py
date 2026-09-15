@@ -1696,6 +1696,21 @@ YT_UA = {"User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"),
          "Accept-Language": "en-US,en;q=0.9"}
 _YT_ID = re.compile(r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"')
+
+
+def _yt_simple(blob: str, key: str) -> str:
+    """The "simpleText" of a renderer field. The field nests an accessibility
+    label two braces deep, so a flat regex over it never matched."""
+    i = blob.find(f'"{key}":')
+    if i < 0:
+        return ""
+    m = re.search(r'"simpleText":"((?:[^"\\]|\\.)*)"', blob[i:i + 500])
+    if not m:
+        return ""
+    try:
+        return json.loads('"' + m.group(1) + '"')
+    except Exception:
+        return m.group(1)
 _YT_CACHE: Dict[str, Tuple[float, List[Dict[str, str]]]] = {}
 
 
@@ -1721,27 +1736,48 @@ def youtube_search(query: str, limit: int = 6) -> List[Dict[str, str]]:
         return []
     out: List[Dict[str, str]] = []
     seen = set()
-    for m in _YT_ID.finditer(page):
+    hits = list(_YT_ID.finditer(page))
+    for n, m in enumerate(hits):
         vid = m.group(1)
         if vid in seen:
             continue
         seen.add(vid)
-        tail = page[m.end():m.end() + 3000]
+        # Everything about this video sits between its renderer and the next
+        # one; reading past that boundary used to pick up the neighbour's
+        # view count and description.
+        stop = hits[n + 1].start() if n + 1 < len(hits) else m.end() + 12000
+        tail = page[m.end():min(stop, m.end() + 12000)]
         title = re.search(r'"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"', tail)
         chan = re.search(r'"ownerText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"', tail)
-        length = re.search(r'"lengthText":\{[^}]*?"simpleText":"([^"]+)"', tail)
+        length = _yt_simple(tail, "lengthText")
+        views = _yt_simple(tail, "shortViewCountText")
+        when = _yt_simple(tail, "publishedTimeText")
+        desc = ""
+        snip = re.search(r'"detailedMetadataSnippets":\[\{"snippetText":\{"runs":(\[.*?\])\}', tail)
+        if snip:
+            try:
+                desc = "".join(r.get("text", "") for r in json.loads(snip.group(1)))
+            except Exception:
+                desc = ""
         out.append({
             "id": vid,
             "title": json.loads('"' + title.group(1) + '"') if title else "Video",
             "channel": json.loads('"' + chan.group(1) + '"') if chan else "",
-            "length": length.group(1) if length else "",
+            "length": length,
+            "views": views,
+            "published": when,
+            "desc": desc[:280],
             "thumb": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
+            "poster": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
             # Privacy-enhanced domain: YouTube sets no tracking cookies unless
             # the person actually plays the video.
             # enablejsapi lets the page hear the player's own error events, so
             # a video whose owner disabled embedding is skipped automatically
             # instead of sitting there saying "unavailable".
-            "embed": f"https://www.youtube-nocookie.com/embed/{vid}?autoplay=1&rel=0&enablejsapi=1&playsinline=1",
+            # controls=0: the page draws its own player chrome over the video,
+            # so YouTube's bar would only double up.
+            "embed": (f"https://www.youtube-nocookie.com/embed/{vid}?autoplay=1&rel=0&enablejsapi=1"
+                      f"&playsinline=1&controls=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0"),
             "watch": f"https://www.youtube.com/watch?v={vid}",
         })
         if len(out) >= limit:
@@ -1816,7 +1852,7 @@ VIEW_HINT = re.compile(
     r"\b(play|put on|watch|open|go to|visit|show me|search|google|look up|"
     r"youtube|video|song|music|track|website|site|"
     r"pause|resume|skip|next|previous|stop|volume|mute|quieter|louder|"
-    r"turn (?:it|the volume) (?:up|down)|"
+    r"turn (?:it|the volume) (?:up|down)|sound (?:up|down)|"
     r"calendar|event|meeting|appointment|schedule|email|e-mail|mail|text|"
     r"message|directions|map|navigate|reference|references|picture|pictures|"
     r"image|images|photo|photos|pics|links|wikipedia|wiki)\b", re.I)
@@ -1862,7 +1898,7 @@ _V_PLAYER = re.compile(
 _V_MUTE = re.compile(r"^\s*(?:mute|silence)(?:\s+(?:it|the\s+(?:sound|audio|volume)))?\s*$", re.I)
 _V_VOL = re.compile(
     r"\b(?:set\s+)?(?:the\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?\b|"
-    r"\b(?:turn\s+(?:it|the\s+volume)\s+(up|down)|(louder|quieter))\b", re.I)
+    r"\b(?:turn\s+(?:it|the\s+volume)\s+(up|down)|(?:volume|sound)\s+(up|down)|(louder|quieter))\b", re.I)
 _V_MAPS = re.compile(
     r"\b(?:directions?\s+to|map\s+of|navigate\s+to|where\s+is|show\s+me\s+.*?\bon\s+(?:a|the)\s+map)\s+(.+?)\s*$", re.I)
 _V_CAL = re.compile(
@@ -1940,7 +1976,8 @@ def resolve_view(text: str) -> Optional[Dict[str, Any]]:
     if m:
         if m.group(1):
             return {"kind": "volume", "level": int(m.group(1))}
-        return {"kind": "volume", "delta": 20 if m.group(2).lower() in ("up", "louder") else -20}
+        word = next(g for g in m.groups()[1:] if g)
+        return {"kind": "volume", "delta": 20 if word.lower() in ("up", "louder") else -20}
     m = _V_MAPS.search(raw)
     if m:
         return {"kind": "maps", "query": m.group(1).strip()}
@@ -2018,20 +2055,134 @@ def itunes_lookup(query: str) -> Optional[Dict[str, Any]]:
     rows.sort(key=rank)
     r = rows[0]
     art = (r.get("artworkUrl100") or "").replace("100x100bb", "600x600bb")
+
+    def brief(x: Dict[str, Any]) -> Dict[str, Any]:
+        return {"title": x.get("trackName") or "", "artist": x.get("artistName") or "",
+                "album": x.get("collectionName") or "",
+                "art": (x.get("artworkUrl100") or "").replace("100x100bb", "300x300bb"),
+                "preview": x.get("previewUrl") or "",
+                "seconds": int((x.get("trackTimeMillis") or 0) // 1000),
+                "year": (x.get("releaseDate") or "")[:4]}
+
     track = {
         "title": r.get("trackName") or q, "artist": r.get("artistName") or "",
         "album": r.get("collectionName") or "", "art": art,
+        "year": (r.get("releaseDate") or "")[:4],
+        "genre": r.get("primaryGenreName") or "",
         "seconds": int((r.get("trackTimeMillis") or 0) // 1000),
         "preview": r.get("previewUrl") or "",
         "apple": r.get("trackViewUrl") or "",
-        "queue": [{"title": x.get("trackName") or "", "artist": x.get("artistName") or "",
-                   "art": (x.get("artworkUrl100") or "").replace("100x100bb", "300x300bb"),
-                   "preview": x.get("previewUrl") or "",
-                   "seconds": int((x.get("trackTimeMillis") or 0) // 1000)}
-                  for x in rows[:6] if x.get("previewUrl")],
+        "top": artist_top(r.get("artistId"), r.get("trackName") or ""),
+        "similar": genre_top(r.get("primaryGenreName") or "", r.get("artistName") or ""),
     }
+    if not track["similar"]:
+        track["similar"] = [brief(x) for x in rows[1:6] if x.get("previewUrl")]
+    # The older name, kept for anything still reading it.
+    track["queue"] = [brief(x) for x in rows[:6] if x.get("previewUrl")]
     _itunes_cache[q.lower()] = (time.time(), track)
     return track
+
+
+_artist_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+_genre_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+
+# Apple's genre ids, for the "what else is popular in this genre" list.
+GENRE_IDS = {
+    "alternative": 20, "blues": 2, "children's music": 4, "classical": 5, "country": 6,
+    "dance": 17, "electronic": 7, "hip-hop/rap": 18, "hip hop": 18, "rap": 18,
+    "holiday": 8, "jazz": 11, "latin": 12, "latino": 12, "new age": 13, "pop": 14,
+    "r&b/soul": 15, "r&b": 15, "soul": 15, "soundtrack": 16, "world": 19,
+    "rock": 21, "metal": 1153, "reggae": 24, "singer/songwriter": 10,
+    "k-pop": 51, "j-pop": 27, "bollywood": 1263, "indian": 1262, "indian pop": 1263,
+    "hindi": 1263, "punjabi": 1266, "tamil": 1264, "telugu": 1265, "regional indian": 1266,
+    "devotional & spiritual": 1267, "sufi": 1268,
+    "christian & gospel": 22, "gospel": 22, "anime": 29, "folk": 1289, "hard rock": 21,
+    "punk": 21, "house": 17, "techno": 7, "trance": 7, "dubstep": 7, "indie pop": 20,
+    "indie rock": 20, "afro-pop": 19, "afrobeats": 19, "arabic": 19, "french pop": 14,
+}
+
+
+def genre_top(genre: str, skip_artist: str = "") -> List[Dict[str, Any]]:
+    """What is popular right now in the same genre, from Apple's public
+    chart feed — the "Similar Songs" under the player. Songs by the artist
+    already playing are left out; the Top Songs list has those."""
+    gid = GENRE_IDS.get((genre or "").strip().lower())
+    if not gid:
+        return []
+    key = str(gid)
+    hit = _genre_cache.get(key)
+    if hit and time.time() - hit[0] < 6 * 3600:
+        rows = hit[1]
+    else:
+        rows = []
+        try:
+            import httpx
+            resp = httpx.get(f"https://itunes.apple.com/us/rss/topsongs/genre={gid}/limit=25/json",
+                             timeout=8, follow_redirects=True)
+            for e in (resp.json().get("feed") or {}).get("entry") or [] if resp.status_code == 200 else []:
+                preview = next((l.get("attributes", {}).get("href") for l in e.get("link") or []
+                                if isinstance(l, dict) and l.get("attributes", {}).get("rel") == "enclosure"), "")
+                imgs = e.get("im:image") or []
+                art = (imgs[-1].get("label") if imgs else "") or ""
+                rows.append({
+                    "title": (e.get("im:name") or {}).get("label") or "",
+                    "artist": (e.get("im:artist") or {}).get("label") or "",
+                    "album": (e.get("im:collection") or {}).get("im:name", {}).get("label") or "",
+                    "art": art.replace("170x170bb", "300x300bb"),
+                    "preview": preview, "seconds": 0,
+                    "year": ((e.get("im:releaseDate") or {}).get("label") or "")[:4],
+                })
+        except Exception:
+            rows = []
+        _genre_cache[key] = (time.time(), rows)
+    seen, out = set(), []
+    for r in rows:
+        head = (r["artist"] or "").split("&")[0].split(",")[0].strip().lower()
+        if skip_artist and head and head in skip_artist.lower():
+            continue
+        base = re.sub(r"\s*[\(\[].*?[\)\]]", "", r["title"]).strip().lower()
+        if not base or base in seen:
+            continue
+        seen.add(base)
+        out.append(r)
+        if len(out) >= 8:
+            break
+    return out
+
+
+def artist_top(artist_id: Any, skip_title: str = "") -> List[Dict[str, Any]]:
+    """An artist's best-known songs, from the same open endpoint. This is
+    the "Top Songs" list under the player: what people reach for next."""
+    if not artist_id:
+        return []
+    key = str(artist_id)
+    hit = _artist_cache.get(key)
+    if hit and time.time() - hit[0] < 6 * 3600:
+        rows = hit[1]
+    else:
+        try:
+            import httpx
+            resp = httpx.get("https://itunes.apple.com/lookup",
+                             params={"id": key, "entity": "song", "limit": 12}, timeout=8)
+            rows = [x for x in (resp.json().get("results") or [])
+                    if x.get("wrapperType") == "track" and x.get("previewUrl")] \
+                if resp.status_code == 200 else []
+        except Exception:
+            rows = []
+        _artist_cache[key] = (time.time(), rows)
+    out = []
+    for x in rows:
+        if skip_title and (x.get("trackName") or "").lower() == skip_title.lower():
+            continue
+        out.append({"title": x.get("trackName") or "", "artist": x.get("artistName") or "",
+                    "album": x.get("collectionName") or "",
+                    "art": (x.get("artworkUrl100") or "").replace("100x100bb", "300x300bb"),
+                    "preview": x.get("previewUrl") or "",
+                    "seconds": int((x.get("trackTimeMillis") or 0) // 1000),
+                    "year": (x.get("releaseDate") or "")[:4]})
+        if len(out) >= 8:
+            break
+    return out
 
 
 DETAILS_PROMPT = """Extract the details from this request. Today is {today}.
@@ -2171,24 +2322,27 @@ def view_payload(req: Dict[str, Any], session_id: str = "") -> Dict[str, Any]:
 
     if kind in ("youtube", "music"):
         q = req.get("query") or ""
+        track = itunes_lookup(q) if kind == "music" else None
         # Major labels (VEVO, "Official", "Records") block off-site playback
         # almost without exception, so for music the pool is widened and
         # label uploads are ranked last: the page will skip anything that
-        # refuses, and it should have somewhere to land.
-        results = youtube_search(q, limit=10)
+        # refuses, and it should have somewhere to land. The pool is searched
+        # by the song's real name, so "play beautiful now" does not land on
+        # whatever upload happens to match two common words.
+        yt_q = (f"{track['title']} {track['artist']}" if track and track.get("artist") else q)
+        results = youtube_search(yt_q if kind == "music" else q, limit=10)
         if kind == "music" and results:
             LABEL = re.compile(r"vevo|official|records|entertainment|\bmusic\b|t-series|"
                                r"sony|universal|warner|emi\b", re.I)
             results = ([r for r in results if not LABEL.search(r.get("channel") or "")]
                        + [r for r in results if LABEL.search(r.get("channel") or "")])
-        if not results:
+        if not results and not (kind == "music" and track and track.get("preview")):
             return {"kind": kind, "ok": False,
                     "say": f"I could not find {req.get('query')} on YouTube just now."}
-        first = results[0]
+        first = results[0] if results else None
         if kind == "music":
             # The player UI is built from the track, not the upload: proper
             # title and artist, real artwork, and a preview that always plays.
-            track = itunes_lookup(req.get("query") or "")
             name = (f"{track['title']} by {track['artist']}" if track and track.get("artist")
                     else (track["title"] if track else req.get("query")))
             links = {"spotify": "https://open.spotify.com/search/" + urllib.parse.quote(req.get("query") or ""),
@@ -5261,6 +5415,16 @@ def view_youtube(q: str = "") -> Dict[str, Any]:
 @app.get("/api/view/check")
 def view_check(url: str = "") -> Dict[str, Any]:
     return embed_check(url)
+
+
+@app.get("/api/view/music")
+def view_music(q: str = "") -> Dict[str, Any]:
+    """A song chosen from the player's own lists: the same payload the
+    spoken "play X" produces, so the card simply re-renders."""
+    q = (q or "").strip()
+    if not q:
+        return {"kind": "music", "ok": False, "say": "Which song?"}
+    return view_payload({"kind": "music", "query": q})
 
 
 @app.get("/api/standing")
