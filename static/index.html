@@ -346,6 +346,11 @@
     .ed-stage { --ed-reserve: 128px; }
   }
   .ed-panes { display: none; gap: 2px; padding: 3px; border-radius: 12px; flex: none; }
+  /* The bars floating over the picture sit on the studio's own canvas, so
+     they need no second layer of backdrop blur — which on a phone is the
+     difference between a smooth slider and a stuttering one. */
+  #studio .liquid { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(16,17,22,.90); }
+  html[data-theme="light"] #studio .liquid { background: rgba(255,255,255,.94); }
   /* Light appearance: the editor's greys are tuned for glass over black. */
   html[data-theme="light"] .ed-lab, html[data-theme="light"] .ed-node, html[data-theme="light"] .ed-tool,
   html[data-theme="light"] .ed-tab, html[data-theme="light"] .ed-pane, html[data-theme="light"] .ed-chip,
