@@ -1859,7 +1859,15 @@ VIEW_HINT = re.compile(
 VIEW_NOT = re.compile(
     r"\b(how (?:do|can|would) (?:i|you)|what (?:is|are|does)|why|explain|"
     r"should i|tell me about|do you (?:know|think)|is it (?:safe|ok)|"
-    r"what happens if|the difference between)\b", re.I)
+    r"what happens if|the difference between|"
+    # "play" that is not about playing anything: idioms, sport, children,
+    # games, roles — and any question about playing.
+    r"play(?:ing|ed|s)? (?:it )?safe|play(?:ing|ed|s)? (?:with|against|for) |"
+    r"play(?:ing|ed|s)? (?:a |the )?(?:role|part|game|games|sport|sports|match|"
+    r"football|cricket|tennis|chess|cards|outside)\b|"
+    r"(?:learn|learning|want|wants|wanted|love|loves|like|likes|used) to play\b|"
+    r"(?:can|could|may|shall|will|would|do|did|does) (?:i|we|you|he|she|they|my|kids?|children) play|"
+    r"what (?:should|can|could|do) (?:i|we|you|they|kids?) play)\b", re.I)
 
 _V_YT_WHAT = re.compile(
     r"\b(?:play|put on|watch|find|show me|search for|search)\s+"
@@ -1867,7 +1875,7 @@ _V_YT_WHAT = re.compile(
     r"(.+?)\s+(?:on|from|in)\s+(?:youtube|yt)\b", re.I)
 _V_YT_LEAD = re.compile(
     r"\b(?:play|show(?:\s+me)?|watch|find|open)\s+(?:a\s+|the\s+|some\s+)?"
-    r"(?:youtube|yt)\s+(?:video|videos|clip)s?\s*(?:of|about|for|on)?\s+(.+?)\s*$", re.I)
+    r"(?:(?:youtube|yt)\s+)?(?:video|videos|clip)s?\s*(?:of|about|for|on)\s+(.+?)\s*$", re.I)
 _V_YT_OPEN = re.compile(r"\b(?:open|go to|show)\s+(?:youtube|yt)\s*$", re.I)
 _V_REFS = re.compile(
     r"\b(?:show(?:\s+me)?|give(?:\s+me)?|find(?:\s+me)?|get(?:\s+me)?|any)\s+"
@@ -2015,10 +2023,19 @@ def resolve_view(text: str) -> Optional[Dict[str, Any]]:
         vague = {"it", "that", "this", "something", "anything", "some", "music",
                  "some music", "a song", "songs", "a track", "any song", "whatever"}
         if want and want.lower() not in vague:
+            # A trailer or a lecture is something to watch, not a song.
+            if _V_WATCHABLE.search(want):
+                return {"kind": "youtube", "query": want}
             return {"kind": "music", "query": want}
         if want:
             return {"kind": "music", "query": "top hits playlist"}
     return None
+
+
+_V_WATCHABLE = re.compile(
+    r"\b(trailer|teaser|documentary|episode|tutorial|lecture|interview|highlights|"
+    r"vlog|ted talk|news|movie|film|match|gameplay|walkthrough|review|unboxing|"
+    r"live stream|livestream|recap|explainer|how to)\b", re.I)
 
 
 _itunes_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
@@ -2072,11 +2089,12 @@ def itunes_lookup(query: str) -> Optional[Dict[str, Any]]:
         "seconds": int((r.get("trackTimeMillis") or 0) // 1000),
         "preview": r.get("previewUrl") or "",
         "apple": r.get("trackViewUrl") or "",
-        "top": artist_top(r.get("artistId"), r.get("trackName") or ""),
-        "similar": genre_top(r.get("primaryGenreName") or "", r.get("artistName") or ""),
+        "artist_id": r.get("artistId"),
+        # Filled by enrich_track — the two extra lookups run alongside the
+        # YouTube search instead of one after another.
+        "top": [], "similar": [],
+        "fallback_similar": [brief(x) for x in rows[1:6] if x.get("previewUrl")],
     }
-    if not track["similar"]:
-        track["similar"] = [brief(x) for x in rows[1:6] if x.get("previewUrl")]
     # The older name, kept for anything still reading it.
     track["queue"] = [brief(x) for x in rows[:6] if x.get("previewUrl")]
     _itunes_cache[q.lower()] = (time.time(), track)
@@ -2084,6 +2102,24 @@ def itunes_lookup(query: str) -> Optional[Dict[str, Any]]:
 
 
 _artist_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+
+
+def enrich_track(track: Dict[str, Any], top_f=None, similar_f=None) -> Dict[str, Any]:
+    """Attach the Top Songs and Similar Songs lists. Pass futures when the
+    lookups were started in parallel; otherwise they run here."""
+    if not track:
+        return track
+    try:
+        track["top"] = top_f.result() if top_f else artist_top(track.get("artist_id"), track.get("title") or "")
+    except Exception:
+        track["top"] = []
+    try:
+        track["similar"] = similar_f.result() if similar_f else genre_top(track.get("genre") or "", track.get("artist") or "")
+    except Exception:
+        track["similar"] = []
+    if not track["similar"]:
+        track["similar"] = track.get("fallback_similar") or []
+    return track
 _genre_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 
 # Apple's genre ids, for the "what else is popular in this genre" list.
@@ -2330,7 +2366,20 @@ def view_payload(req: Dict[str, Any], session_id: str = "") -> Dict[str, Any]:
         # by the song's real name, so "play beautiful now" does not land on
         # whatever upload happens to match two common words.
         yt_q = (f"{track['title']} {track['artist']}" if track and track.get("artist") else q)
-        results = youtube_search(yt_q if kind == "music" else q, limit=10)
+        if kind == "music" and track:
+            # Three independent lookups, one wait.
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                yt_f = ex.submit(youtube_search, yt_q, 10)
+                top_f = ex.submit(artist_top, track.get("artist_id"), track.get("title") or "")
+                sim_f = ex.submit(genre_top, track.get("genre") or "", track.get("artist") or "")
+                enrich_track(track, top_f, sim_f)
+                try:
+                    results = yt_f.result()
+                except Exception:
+                    results = []
+        else:
+            results = youtube_search(yt_q if kind == "music" else q, limit=10)
         if kind == "music" and results:
             LABEL = re.compile(r"vevo|official|records|entertainment|\bmusic\b|t-series|"
                                r"sony|universal|warner|emi\b", re.I)
@@ -4894,7 +4943,10 @@ _MD_FENCE   = re.compile(r"```[\s\S]*?```|~~~[\s\S]*?~~~")
 _MD_BULLET  = re.compile(r"(?m)^[ \t]*(?:[-*+\u2022\u2023\u25e6]|\d{1,2}[.)])[ \t]+")
 _MD_HEADING = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]*")
 _MD_QUOTE   = re.compile(r"(?m)^[ \t]*>[ \t]?")
-_MD_EMPH    = re.compile(r"\*\*|\*|`")
+_MD_EMPH    = re.compile(r"\*\*|\*|`|~~")
+# Tables: a separator row is noise; a cell row reads as its cells, in order.
+_MD_TABLE_SEP = re.compile(r"(?m)^[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)*\|?[ \t]*$\n?")
+_MD_TABLE_ROW = re.compile(r"(?m)^[ \t]*\|(.+)\|[ \t]*$")
 # Underscores only count as emphasis at a word edge, or snake_case identifiers
 # and lab names like HbA1c_fasting get silently welded together.
 _MD_USCORE  = re.compile(r"(?<!\w)_{1,2}(?=\S)|(?<=\S)_{1,2}(?!\w)")
@@ -4913,6 +4965,8 @@ def spoken_text(text: str) -> str:
     out = _MD_LINK.sub(r"\1", out)
     out = _MD_HEADING.sub("", out)
     out = _MD_QUOTE.sub("", out)
+    out = _MD_TABLE_SEP.sub("", out)
+    out = _MD_TABLE_ROW.sub(lambda m: ", ".join(c.strip() for c in m.group(1).split("|") if c.strip()) + ".", out)
     lines = []
     for line in out.split("\n"):
         stripped = _MD_BULLET.sub("", line)

@@ -748,6 +748,7 @@
     body #dockSite { min-height: 40vh; }
     .mu-title { font-size: 22px; } .mu-artwrap { width: 52%; }
     #miniPlayer { right: 8px; left: 8px; width: auto; bottom: 104px; }
+    body.dock-open #miniPlayer { opacity: 0; pointer-events: none; }
   }
 
   /* ── Device action confirmation ───────────────────────────────────────── */
@@ -826,13 +827,6 @@
             background: rgba(95,230,192,.22); color: #8ff0d6; font-weight: 700; }
   .cite:hover { background: rgba(255,255,255,.10); border-color: rgba(95,230,192,.34); }
 
-  .st-row { display: flex; gap: 7px; align-items: center; }
-  .st-wrap { flex-wrap: wrap; }
-  .st-input { flex: 1; min-width: 0; background: rgba(255,255,255,.05);
-              border: 1px solid rgba(255,255,255,.09); border-radius: 12px;
-              padding: 9px 11px; font-size: 12.5px; color: var(--tx, #e8e8ef); outline: none; }
-  .st-input::placeholder { color: #6e6e79; }
-  .st-input:focus { border-color: rgba(120,230,200,.45); }
   .st-go { padding: 9px 15px; border-radius: 12px; font-size: 12.5px; font-weight: 620;
            color: #06251e; background: linear-gradient(180deg,#7defcb,#42c9a6); flex: none; }
   .st-chip { padding: 7px 11px; border-radius: 11px; font-size: 12px; color: #c2c2cb;
@@ -1715,7 +1709,12 @@ const thread = $("thread");
 const scroller = $("scroller");
 
 function setStatus(s) {
+  const was = state.status;
   state.status = s;
+  // A song playing under Aurora's voice drops to a murmur while she speaks.
+  if ((s === "SPEAKING") !== (was === "SPEAKING")) {
+    try { Dock.duck(s === "SPEAKING"); } catch (_) {}
+  }
   const chip = $("statusChip");
   chip.textContent = s;
   chip.classList.remove("text-zinc-400","text-sky-300","text-fuchsia-300","text-amber-200");
@@ -2485,6 +2484,7 @@ async function sendMessage(text) {
   // video toggle, folding the player away — never leave the browser.
   const local = (clean && !image && !file) ? Dock.localCommand(clean) : null;
   if (local) {
+    ignite();
     if (liveBubble) { liveBubble.bubble.style.opacity = "1"; liveBubble.bubble.textContent = clean; liveBubble = null; }
     else renderUser(clean, false);
     renderAI(local, clean, null);
@@ -3705,6 +3705,7 @@ const Dock = (() => {
   });
 
   function open(kind) {
+    if (mode === "video" && kind !== "video") Cinema.stop();   // the frame is about to be cleared
     mode = kind || "card";
     const d = el("dock");
     d.dataset.mode = mode;
@@ -3928,7 +3929,10 @@ const Dock = (() => {
       const i = msg.info || {};
       if (typeof i.currentTime === "number" && !dragging) t.cur = i.currentTime;
       if (typeof i.duration === "number" && i.duration) t.dur = i.duration;
-      if (typeof i.playerState === "number" && i.playerState !== t.state) { t.state = i.playerState; paintState(); }
+      if (typeof i.playerState === "number" && i.playerState !== t.state) {
+        if (i.playerState === 1 && t.state !== 1 && state.voiceVolume != null) ytPost(frame, "setVolume", [Math.round(state.voiceVolume * 100)]);
+        t.state = i.playerState; paintState();
+      }
       if (typeof i.muted === "boolean" && i.muted !== muted) { muted = i.muted; const b = q('[data-cin="mute"]'); if (b) b.innerHTML = muted ? ICON_MUTED : ICON_MUTE; }
       if (!dragging) paintTime(t.cur);
       if (t.state === 0 && !ended) {                 // finished: roll on to the next
@@ -3979,6 +3983,7 @@ const Dock = (() => {
       return true;
     }
     return { show, control, volume, info, state, dead, stop, keys, active: () => !!root && mode === "video",
+             playing: () => !!root && mode === "video" && t.state === 1,
              frame: () => frame };
   })();
   window.addEventListener("keydown", (e) => { if (Cinema.keys(e)) e.stopImmediatePropagation(); }, true);
@@ -4052,6 +4057,7 @@ const Dock = (() => {
     let audio = null, links = {}, tick = 0, yt = { cur: 0, dur: 0, state: -1 };
     let list = [], listIndex = 0;          // the preview queue: current + what follows
     let frame = null, showVideo = false, accent = "#b9c4ff", loading = "";
+    let stallTimer = 0, tapTimer = 0;
     const PL_KEY = "aurora.playlist";
 
     const card = () => el("dockBody").querySelector(".mu");
@@ -4125,6 +4131,7 @@ const Dock = (() => {
     function stopAudio() {
       if (audio) { try { audio.pause(); audio.src = ""; } catch (_) {} audio = null; }
       clearInterval(tick); tick = 0;
+      clearTimeout(stallTimer); clearTimeout(tapTimer);
     }
 
     /* The engine frame: created once, parked off-screen, moved into the
@@ -4169,9 +4176,16 @@ const Dock = (() => {
       const item = ytQueue[ytIndex];
       source = "youtube"; yt = { cur: 0, dur: 0, state: -1 }; loading = "Finding the full track…";
       const f = engineFrame();
-      // Moving an iframe in the DOM reloads it, so it is placed first.
       placeFrame();
       f.src = item.embed + "&origin=" + encodeURIComponent(location.origin);
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        // No error and no playback after this long means the browser refused
+        // to start the sound on its own; the card shows paused and a tap on
+        // play starts it. It is not skipped: the next upload would be
+        // refused for the same reason.
+        if (source === "youtube" && ytIndex === ytQueue.indexOf(item) && loading) { loading = ""; paint(); }
+      }, 9000);
       paint();
       return true;
     }
@@ -4189,7 +4203,7 @@ const Dock = (() => {
       source = "preview"; loading = "";
       audio = new window.Audio(item.preview);
       audio.crossOrigin = "anonymous";
-      audio.volume = state.voiceVolume == null ? 1 : state.voiceVolume;
+      audio.volume = level();
       try { Audio.attachElement(audio); } catch (_) {}
       audio.addEventListener("ended", () => { if (listIndex < qlist.length - 1) playRow(qlist[listIndex + 1], qlist); else paint(); });
       audio.play().catch(() => {});
@@ -4214,12 +4228,25 @@ const Dock = (() => {
       const i = msg.info || {};
       if (typeof i.currentTime === "number") yt.cur = i.currentTime;
       if (typeof i.duration === "number" && i.duration) yt.dur = i.duration;
-      if (typeof i.playerState === "number") yt.state = i.playerState;
+      if (typeof i.playerState === "number") {
+        if (i.playerState === 1 && yt.state !== 1) {
+          clearTimeout(stallTimer); clearTimeout(tapTimer);
+          ytPost(frame, "setVolume", [Math.round(level() * 100)]);
+        }
+        yt.state = i.playerState;
+      }
       if (yt.state === 1 && loading) loading = "";
       if (yt.state === 0) { yt.state = 2; const next = list[listIndex + 1]; if (next) playRow(next, list); }
       paint();
     }
-    function youtubeState(n) { if (source === "youtube") { yt.state = n; if (n === 1) loading = ""; paint(); } }
+    function youtubeState(n) { if (source === "youtube") { youtubeInfo({ info: { playerState: n } }); } }
+    /* The player is ready but has not started: the autoplay flag is honoured
+       for the first frame and ignored for later ones in some browsers, so
+       the start is asked for explicitly — a scripted play the page's own
+       activation allows. */
+    function youtubeReady() {
+      if (source === "youtube" && loading) ytPost(frame, "playVideo");
+    }
     function ytSkipOrFallback() {
       if (source !== "youtube") return;
       if (ytIndex < ytQueue.length - 1) { ytQueue.splice(ytIndex, 1); useYouTube(ytIndex); }
@@ -4235,15 +4262,29 @@ const Dock = (() => {
         else if (cmd === "previous") { const p = list[listIndex - 1]; if (p) playRow(p, list); else audio.currentTime = 0; }
         paint(); return;
       }
-      if (cmd === "play") ytPost(frame, "playVideo");
+      if (cmd === "play" || (cmd === "toggle" && yt.state !== 1)) {
+        ytPost(frame, "playVideo");
+        // A play that goes unanswered means the frame is dead: use the preview.
+        clearTimeout(tapTimer);
+        tapTimer = setTimeout(() => { if (source === "youtube" && yt.state !== 1 && yt.state !== 3) youtubeExhausted(); }, 4000);
+      }
       else if (cmd === "pause") ytPost(frame, "pauseVideo");
-      else if (cmd === "toggle") ytPost(frame, yt.state === 1 ? "pauseVideo" : "playVideo");
+      else if (cmd === "toggle") ytPost(frame, "pauseVideo");
       else if (cmd === "next") { const n = list[listIndex + 1]; if (n) playRow(n, list); else if (ytQueue.length > 1) useYouTube((ytIndex + 1) % ytQueue.length); }
       else if (cmd === "previous") { const p = list[listIndex - 1]; if (p) playRow(p, list); else ytPost(frame, "seekTo", [0, true]); }
     }
+    let ducked = false;
+    function level() { const v = state.voiceVolume == null ? 1 : state.voiceVolume; return ducked ? v * 0.22 : v; }
     function volume(v) {
-      if (audio) audio.volume = v;
-      ytPost(frame, "setVolume", [Math.round(v * 100)]);
+      const k = ducked ? 0.22 : 1;
+      if (audio) audio.volume = v * k;
+      ytPost(frame, "setVolume", [Math.round(v * k * 100)]);
+    }
+    function duck(on) {
+      if (ducked === !!on) return;
+      ducked = !!on;
+      if (source === "none" || source === "pending") return;
+      volume(state.voiceVolume == null ? 1 : state.voiceVolume);
     }
     function seek(frac) {
       if (source === "preview" && audio && audio.duration) audio.currentTime = frac * audio.duration;
@@ -4433,6 +4474,7 @@ const Dock = (() => {
     let playSeq = 0;
     function playRow(item, listRef) {
       if (!item) return;
+      if (same(item, now()) && source !== "none" && source !== "pending") { control("toggle"); return; }
       const seq = ++playSeq;
       stopAudio();
       if (frame) { try { frame.src = "about:blank"; } catch (_) {} }
@@ -4503,7 +4545,7 @@ const Dock = (() => {
       if (!t) return null;
       if (/\b(add|save|put)\b.*\b(playlist|favou?rites?)\b/.test(t)) return addToPlaylist(now());
       if (/\b(remove|delete|take)\b.*\b(playlist|favou?rites?)\b/.test(t)) { removeFromPlaylist(now()); return "Removed from your playlist."; }
-      if (/\b(play|start|shuffle)\b.*\b(my )?(playlist|favou?rites?)\b/.test(t)) return playPlaylist();
+      if (/\b(play|start|shuffle)\b.*\bmy (playlist|favou?rites?)\b/.test(t)) return playPlaylist();
       if (source === "none") return null;
       if (/\b(show|see|watch|open|display)\b.*\b(video|visuals?|clip)\b/.test(t)) {
         if (source !== "youtube") return "There is no video for this one — only the preview is playing.";
@@ -4528,9 +4570,10 @@ const Dock = (() => {
     }
     wireMini();
 
-    return { show, control, volume, youtubeInfo, youtubeState, ytSkipOrFallback, syncMini, reopen, stop, command, toggleVideo,
+    return { show, control, volume, duck, youtubeInfo, youtubeState, youtubeReady, ytSkipOrFallback, syncMini, reopen, stop, command, toggleVideo,
              addToPlaylist, playPlaylist,
              active: () => source !== "none",
+             playing: () => source === "preview" ? !!(audio && !audio.paused) : source === "youtube" && yt.state === 1,
              close: stop };
   })();
 
@@ -4716,6 +4759,7 @@ const Dock = (() => {
     // Two players can exist — the off-screen music engine and the cinema —
     // so each message is routed by which frame sent it.
     const fromCinema = Cinema.frame() && e.source === Cinema.frame().contentWindow;
+    if (msg.event === "onReady" && !fromCinema) Music.youtubeReady();
     if (msg.event === "infoDelivery") { if (fromCinema) Cinema.info(msg); else Music.youtubeInfo(msg); }
     if (msg.event === "onStateChange") { if (fromCinema) Cinema.state(Number(msg.info)); else Music.youtubeState(Number(msg.info)); }
     if (msg.event === "onError" && [100, 101, 150].includes(Number(msg.info))) {
@@ -4740,6 +4784,8 @@ const Dock = (() => {
   document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) el("dock").classList.remove("theater"); });
 
   return { handle, close, dismiss, player, answersPending, referenceStrip, showReferences, localCommand,
+           mediaPlaying: () => Music.playing() || Cinema.playing(),
+           duck: (on) => Music.duck(on),
            isOpen: () => document.body.classList.contains("dock-open") };
 })();
 
@@ -5405,8 +5451,7 @@ const Studio = (() => {
     const map = { bright: "sBright", contrast: "sContrast", sat: "sSat", warm: "sWarm", blur: "sBlur", fade: "sFade", vig: "sVig" };
     const s = el(map[key]);
     if (!s) return;
-    el("studio").dataset.pane = "image";
-    syncPanes();
+    if (window.innerWidth <= 960) { el("studio").dataset.pane = "image"; syncPanes(); }
     s.scrollIntoView({ block: "nearest", behavior: "smooth" });
     s.focus();
   }
@@ -5637,11 +5682,14 @@ const Studio = (() => {
     return axis === "h" ? (xform.flipH ? "Flipped horizontally." : "Unflipped.") : (xform.flipV ? "Flipped vertically." : "Unflipped.");
   }
   function setZoom(z) { zoom = z; render(); }
-  function setExport(w, h, from) {
+  function setExport(w, h, from, keepRatio) {
     const [ow, oh] = outSize();
     if (!ow) return;
+    // One number alone is a width (or height); the other side follows the
+    // picture's shape whatever the lock says.
+    if (keepRatio === undefined) keepRatio = lockRatio || !(w && h);
     w = Math.max(16, Math.min(8000, Math.round(w || 0))); h = Math.max(16, Math.min(8000, Math.round(h || 0)));
-    if (lockRatio) { if (from === "w") h = Math.round(w * oh / ow); else w = Math.round(h * ow / oh); }
+    if (keepRatio) { if (from === "w") h = Math.round(w * oh / ow); else w = Math.round(h * ow / oh); }
     exportW = w; exportH = h;
     syncProps();
   }
@@ -5744,7 +5792,7 @@ const Studio = (() => {
       return "Taking a frame from the camera.";
     }
 
-    if (/\b(save|download|export|keep)\b/.test(t) && !/\bto chat\b/.test(t)) {
+    if (/\b(save|download|keep)\b|\bexport\b(?!\s+(?:at|to|size|as)\b)/.test(t) && !/\bto chat\b/.test(t)) {
       if (!source) return "Load a photo first.";
       el("stSave").click();
       return "Saved to your downloads.";
@@ -6016,6 +6064,7 @@ const Studio = (() => {
 
   return { wire, open, close, load, command,
            find: (target) => { if (target) ask("locate", target); },
+           askAbout: (text) => { if (text && source) ask("analyze", text); },
            hasImage: () => !!source,
            isOpen: () => document.body.classList.contains("studio-open") };
 })();
@@ -6111,6 +6160,11 @@ const Speech = (() => {
     if (Studio.isOpen()) {
       let reply = null;
       try { reply = Studio.command(utterance); } catch (_) { reply = null; }
+      // A question about the open photo is answered in the studio, by the
+      // vision model, rather than in a chat hidden behind it.
+      if (reply === null && Studio.hasImage() && /\b(what|which|who|where|how|why|is|are|does|do|can|any)\b/i.test(utterance)) {
+        Studio.askAbout(utterance); reply = true;
+      }
       if (reply !== null) {                       // null means "not a command"
         if (rec) { try { rec.abort(); } catch (_) {} }
         if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
@@ -6123,6 +6177,18 @@ const Speech = (() => {
 
     if (rec) { try { rec.abort(); } catch (_) {} }
 
+    // With a song or a video audible, the microphone hears the lyrics too.
+    // While media plays, only player words or "Aurora …" get through; the
+    // rest is the speaker, not the person.
+    if (!prefs.wakeWord && Dock.mediaPlaying() && !MEDIA_WORDS.test(utterance)) {
+      if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
+      if (Date.now() - mediaHintAt > 60000) {
+        toast("Music is playing — say \"Aurora\" first, or pause it.", 3000);
+        mediaHintAt = Date.now();
+      }
+      return;
+    }
+
     const now = Date.now();
     if (state.busy || state.status === "SPEAKING"
         || (utterance === lastSent && now - lastSentAt < 4000)) {
@@ -6134,6 +6200,8 @@ const Speech = (() => {
     lastSent = utterance; lastSentAt = now;
     sendMessage(utterance);
   }
+  const MEDIA_WORDS = /\b(aurora|pause|stop|resume|play|next|skip|previous|go back|louder|quieter|volume|mute|unmute|close|hide|show|video|playlist|open|search|find|remind|call|text|email)\b/i;
+  let mediaHintAt = 0;
 
   function build() {
     if (!SR) return null;
