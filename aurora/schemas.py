@@ -1,18 +1,78 @@
-"""Request and response models for the endpoints that take typed bodies."""
+"""Pydantic models for every request body the API accepts.
+
+FastAPI validates each body against its model before the endpoint runs, so
+a missing or wrongly typed field is a 422 with a clear message, and the
+endpoint itself only ever sees clean, typed values.
+"""
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import List, Literal, Optional
+
+from fastapi import UploadFile
 from pydantic import BaseModel
 
 
-# --------------------------------------------------------------------------- #
-# Schemas
-# --------------------------------------------------------------------------- #
+# ── conversation ──────────────────────────────────────────────────────────
+
+class ChatRequest(BaseModel):
+    """One turn. Everything but the text is optional."""
+    text: str = ""
+    session_id: str = ""
+    expert: Optional[str] = None
+    model: Optional[str] = None           # only sent when the user locks a model
+    image_base64: Optional[str] = None    # a camera frame or a pasted picture
+    auto_route: bool = True
+
+
+class ChatUpload(ChatRequest):
+    """The same turn sent as a form, with a file attached."""
+    file: UploadFile
+
 
 class TTSRequest(BaseModel):
     text: str
     voice: Optional[str] = None
+
+
+# ── skills ────────────────────────────────────────────────────────────────
+
+class VisionRequest(BaseModel):
+    image_base64: str
+    mode: Literal["describe", "read", "analyze", "detect", "locate"] = "describe"
+    target: str = ""          # what to find (locate) or the question (analyze)
+    annotate: bool = True     # locate: also return the picture with the find marked
+
+
+class ReminderRequest(BaseModel):
+    subject: str
+    due_at: str               # "YYYY-MM-DD HH:MM:SS", local time
+    expert: Optional[str] = None
+    session_id: str = ""
+
+
+class SummaryRequest(BaseModel):
+    session_id: str
+    expert: Optional[str] = None
+
+
+class GifRequest(BaseModel):
+    frames: List[str]         # base64 images, in order
+    ms: int = 220             # how long each frame shows
+
+
+class ImageNote(BaseModel):
+    """Which picture the conversation is about, for "make a meme of this"."""
+    session_id: str = ""
+    image_base64: str = ""
+
+
+# ── memory and learning ───────────────────────────────────────────────────
+
+class MemoryRequest(BaseModel):
+    text: str
+    expert: Optional[str] = None
+    kind: str = "fact"
 
 
 class FeedbackRequest(BaseModel):

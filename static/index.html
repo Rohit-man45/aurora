@@ -2752,7 +2752,7 @@ async function sendMessage(text) {
       fd.append("session_id", state.sessionId);
       if (image) fd.append("image_base64", image);
       fd.append("file", file, file.name);
-      res = await fetch(API + "/api/chat", { method: "POST", body: fd });
+      res = await fetch(API + "/api/chat/upload", { method: "POST", body: fd });
     } else {
       res = await fetch(API + "/api/chat", {
         method: "POST",

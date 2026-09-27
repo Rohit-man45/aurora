@@ -507,3 +507,63 @@ def annotate_box(raw_image: bytes, box: List[float], label: str = "",
         draw.text((lx + 8, ly + bh // 5), text, fill=(150, 255, 225, 255))
 
     return "data:image/jpeg;base64," + base64.b64encode(_img_bytes(img, 90)).decode()
+
+
+# ── the three kinds of answer /api/vision gives ───────────────────────────
+
+def locate_reply(raw_image: bytes, target: str, annotate: bool = True) -> Dict[str, Any]:
+    """Find `target`, and say where it is in words the box agrees with."""
+    result = locate_in_image(raw_image, target)
+    out: Dict[str, Any] = {
+        "mode": "locate", "target": target,
+        "found": bool(result.get("found")),
+        "confidence": result.get("confidence", 0.0),
+        "box": result.get("box"),
+        "where": result.get("where") or "",
+        "what": result.get("what") or "",
+        "count": result.get("count"),
+        "pass": result.get("pass"),
+        "verified": bool(result.get("verified")),
+        "model": result.get("model"),
+    }
+    if out["found"]:
+        out["say"] = f"Found it — {out['where']}." if out["where"] else "Found it."
+        if annotate and out["box"]:
+            out["marked"] = annotate_box(raw_image, out["box"], target[:40])
+    else:
+        out["say"] = out["what"] or f"I could not find {target} in this image."
+    return out
+
+
+def detect_reply(raw_image: bytes) -> Dict[str, Any]:
+    """Everything in the picture, plus one sentence listing it."""
+    found = detect_objects(raw_image)
+    names = []
+    for item in found["objects"][:8]:
+        count = item.get("count")
+        names.append(item["label"] if count in (None, 1) else f"{item['label']} x{count}")
+    found["mode"] = "detect"
+    found["say"] = ("I can see " + ", ".join(names) + "." if names
+                    else "I could not make out anything definite in that image.")
+    return found
+
+
+def describe_reply(raw_image: bytes, mode: str, question: str = "") -> Dict[str, Any]:
+    """Prose about the picture: 'describe', 'read' its text, or 'analyze' it
+    to answer a question. Raises RuntimeError if no vision model answers."""
+    prompt = READ_PROMPT if mode == "read" else DESCRIBE_PROMPT
+    if mode == "analyze" and question:
+        prompt += f" Then answer this specifically, using only what is visible: {question}"
+    messages = [llm.user(prompt, image=_img_bytes(_img_open(raw_image)))]
+
+    error = "No vision model could read that image."
+    for ref in vision_models():
+        try:
+            text, usage = run_model(ref, messages, temperature=0.2)
+        except Exception as exc:
+            error = friendly_error(exc, ref)
+            continue
+        if text:
+            return {"mode": mode, "text": text, "model": ref,
+                    "tokens": (usage or {}).get("total_tokens", 0)}
+    raise RuntimeError(error)

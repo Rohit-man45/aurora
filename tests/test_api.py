@@ -6,6 +6,8 @@ import or a route that quietly stopped being registered.
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 READ_ONLY = [
@@ -53,3 +55,47 @@ def test_a_skill_turn_needs_no_model(client):
     events = [l for l in r.text.splitlines() if l.startswith("event:")]
     assert events == ["event: start", "event: delta", "event: done"]
     assert "I will remind you" in r.text
+
+
+# ── typed request bodies ──────────────────────────────────────────────────
+# FastAPI checks each body against its Pydantic model before the endpoint
+# runs; these pin down that the models are wired to the right routes.
+
+def test_a_file_turn_goes_to_the_upload_endpoint(client):
+    r = client.post("/api/chat/upload",
+                    data={"text": "remind me to call mum tomorrow at 10",
+                          "session_id": "api-upload"},
+                    files={"file": ("notes.txt", b"Buy milk. Call mum.", "text/plain")})
+    assert r.status_code == 200
+    assert "I will remind you" in r.json()["reply"]
+
+
+def test_the_upload_endpoint_needs_a_file(client):
+    assert client.post("/api/chat/upload", data={"text": "hi"}).status_code == 422
+
+
+def test_vision_rejects_an_unknown_mode(client):
+    r = client.post("/api/vision", json={"image_base64": "aGk=", "mode": "dance"})
+    assert r.status_code == 422
+
+
+def test_locate_needs_a_target(client):
+    image = base64.b64encode(b"\xff" * 600).decode()
+    r = client.post("/api/vision", json={"image_base64": image, "mode": "locate"})
+    assert r.status_code == 400 and "target" in r.json()["detail"]
+
+
+def test_a_reminder_round_trip(client):
+    made = client.post("/api/reminders", json={"subject": "stretch",
+                                               "due_at": "2099-01-01 09:00:00"}).json()
+    assert made["subject"] == "stretch" and made["when"]
+    listed = client.get("/api/reminders").json()["reminders"]
+    assert made["id"] in [r["id"] for r in listed]
+    assert client.post(f"/api/reminders/{made['id']}/done").json()["status"] == "done"
+
+
+def test_missing_fields_are_422_and_empty_ones_400(client):
+    assert client.post("/api/reminders", json={"subject": "x"}).status_code == 422
+    assert client.post("/api/memory", json={"text": "  "}).status_code == 400
+    assert client.post("/api/summary", json={"session_id": " "}).status_code == 400
+    assert client.post("/api/media/gif", json={"frames": ["a"]}).status_code == 400

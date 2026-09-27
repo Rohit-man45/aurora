@@ -1,18 +1,43 @@
-"""HTTP surface, grouped by concern. Each module owns one router.
+"""The HTTP API: one small router per feature.
 
-    system  readiness, models, experts
-    chat    a turn, a streamed turn, speech
-    skills  vision, viewer, library, reminders, standing advice
-    mind    memories, rules, signals, sessions, history
+    system     health, models, experts, skills
+    chat       a turn, a streamed turn, a turn with a file, the trace
+    speech     text to speech
+    vision     describe, read, detect, locate
+    player     the music and YouTube player
+    files      files the agents made, and GIFs
+    library    documents kept for later
+    reminders  reminders
+    standing   the standing-advice ledger
+    sessions   past conversations, search, handover notes
+    memory     long-term memories
+    learning   feedback and the learned rules
 """
 
 from __future__ import annotations
 
 from fastapi import FastAPI
 
-from aurora.api import chat, mind, skills, system
+from aurora.api import (
+    chat,
+    files,
+    learning,
+    library,
+    memory,
+    player,
+    reminders,
+    sessions,
+    speech,
+    standing,
+    system,
+    vision,
+)
 
-ROUTERS = (system.router, chat.router, skills.router, mind.router)
+ROUTERS = [
+    system.router, chat.router, speech.router, vision.router, player.router,
+    files.router, library.router, reminders.router, standing.router,
+    sessions.router, memory.router, learning.router,
+]
 
 
 def mount(app: FastAPI) -> None:

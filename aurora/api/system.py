@@ -1,10 +1,12 @@
-"""Readiness, the model list, and the roster of experts."""
+"""What the page asks for when it loads: health, models, experts, skills."""
 
 from __future__ import annotations
 
-import os
 from typing import Any, Dict, List
 
+from fastapi import APIRouter
+
+from aurora import db
 from aurora.config import (
     DEFAULT_MODEL,
     EDGE_PITCH,
@@ -14,15 +16,14 @@ from aurora.config import (
     OPENAI_VOICE,
     VOICE_CHOICES,
 )
-from aurora import db
 from aurora.experts import DEFAULT_EXPERT, EXPERTS
 from aurora.learning import fetch_rules
 from aurora.llm import (
     CATALOG,
     PROVIDERS,
     dead_models,
-    is_dead,
     fastest_model,
+    is_dead,
     list_models,
     pretty_model,
     provider_ready,
@@ -30,22 +31,33 @@ from aurora.llm import (
     resolve_model,
     split_ref,
 )
+from aurora.planner import MAX_STEPS, planner_models
+from aurora.skills import catalog
+from aurora.tools import TOOLS
 from aurora.voice import tts_engine
-from fastapi import APIRouter
 
-router = APIRouter()
+router = APIRouter(tags=["system"])
+
+
+def safe_fastest() -> str:
+    """The quickest live model, or the default if the model list can't be read."""
+    try:
+        return fastest_model()
+    except Exception:
+        return DEFAULT_MODEL
 
 
 @router.get("/api/health")
 def health() -> Dict[str, Any]:
+    engine = tts_engine()
     return {
         "status": "ok",
         "model": DEFAULT_MODEL,
         "model_label": pretty_model(DEFAULT_MODEL),
-        "fastest": (lambda: fastest_model())() if os.getenv("GEMINI_API_KEY", "").strip() else DEFAULT_MODEL,
-        "api_key_present": bool(os.getenv("GEMINI_API_KEY", "").strip()),
-        "tts_engine": tts_engine(),
-        "tts_voice": OPENAI_VOICE if tts_engine() == "openai" else EDGE_VOICE,
+        "fastest": safe_fastest() if provider_ready("gemini") else DEFAULT_MODEL,
+        "api_key_present": provider_ready("gemini"),
+        "tts_engine": engine,
+        "tts_voice": OPENAI_VOICE if engine == "openai" else EDGE_VOICE,
         "tts_voices": VOICE_CHOICES,
         "languages": LANGUAGES,
         "tts_rate": EDGE_RATE,
@@ -54,19 +66,16 @@ def health() -> Dict[str, Any]:
         "experts": experts()["experts"],
         "default_expert": DEFAULT_EXPERT,
         "quota": quota_snapshot(resolve_model(None, expert=DEFAULT_EXPERT)),
-        "providers": [
-            {"id": pid, "label": spec["label"], "ready": provider_ready(pid),
-             "keys_url": spec["keys_url"], "env": spec["env"]}
-            for pid, spec in PROVIDERS.items()
-        ],
+        "providers": [{"id": pid, "label": spec["label"], "ready": provider_ready(pid),
+                       "keys_url": spec["keys_url"], "env": spec["env"]}
+                      for pid, spec in PROVIDERS.items()],
     }
 
 
 @router.get("/api/models")
 def models(refresh: bool = False) -> Dict[str, Any]:
-    # Free models from every configured provider come first (they are the fast
-    # ones), then Gemini. The selector resets state.model to anything not in
-    # this list, so everything the router can pick has to be listed here.
+    """Every model that can answer right now: the fast free ones first, then
+    Gemini's. The model picker only offers what is in this list."""
     available: List[Dict[str, str]] = [
         {"id": ref, "label": pretty_model(ref)}
         for ref in sorted(CATALOG, key=lambda r: (CATALOG[r]["rank"], r))
@@ -78,31 +87,35 @@ def models(refresh: bool = False) -> Dict[str, Any]:
         except Exception:
             if not available:
                 raise
-    try:
-        fastest = fastest_model()
-    except Exception:
-        fastest = DEFAULT_MODEL
-    return {
-        "default": fastest,
-        "fastest": fastest,
-        "models": available,
-        "count": len(available),
-        "retired": dead_models(),
-    }
+    fastest = safe_fastest()
+    return {"default": fastest, "fastest": fastest, "models": available,
+            "count": len(available), "retired": dead_models()}
 
 
 @router.get("/api/experts")
 def experts() -> Dict[str, Any]:
-    counts = db.rules.count_by_expert()
+    rule_counts = db.rules.count_by_expert()
     return {
         "default": DEFAULT_EXPERT,
-        "experts": [
-            {
-                "id": eid, "name": ex["name"], "title": ex["title"],
-                "blurb": ex["blurb"], "voice": ex["voice"],
-                "palette": ex["palette"], "accent": ex["accent"],
-                "rules": int(counts.get(eid, 0)),
-            }
-            for eid, ex in EXPERTS.items()
-        ],
+        "experts": [{"id": eid, "name": ex["name"], "title": ex["title"],
+                     "blurb": ex["blurb"], "voice": ex["voice"],
+                     "palette": ex["palette"], "accent": ex["accent"],
+                     "rules": rule_counts.get(eid, 0)}
+                    for eid, ex in EXPERTS.items()],
+    }
+
+
+@router.get("/api/skills")
+def skills() -> Dict[str, Any]:
+    """What the agent can do, read from the same registry the agent uses."""
+    items = catalog()
+    return {
+        "skills": items,
+        "counts": {kind: sum(1 for i in items if i["kind"] == kind)
+                   for kind in ("deterministic", "retrieval", "generative")},
+        "tools": [{"name": t.name, "description": t.description,
+                   "parameters": sorted(t.parameters.get("properties", {})),
+                   "produces": t.produces}
+                  for t in TOOLS.values()],
+        "planner": {"models": planner_models(), "max_steps": MAX_STEPS},
     }

@@ -1,0 +1,47 @@
+"""Long-term memory: the facts Aurora keeps about you, per expert."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, HTTPException
+
+from aurora import db
+from aurora.llm import EMBED_MODEL
+from aurora.memory import remember
+from aurora.router import expert_or_default
+from aurora.schemas import MemoryRequest
+
+router = APIRouter(tags=["memory"])
+
+
+@router.get("/api/memory")
+def list_memories(expert: Optional[str] = None) -> Dict[str, Any]:
+    eid = expert_or_default(expert) if expert else None
+    memories = [{**m, "confidence": round(float(m["confidence"] or 0), 3),
+                 "active": m["superseded_by"] is None}
+                for m in db.memories.list_for(eid)]
+    return {"expert": eid, "embedding_model": EMBED_MODEL, "memories": memories}
+
+
+@router.post("/api/memory")
+def add_memory(req: MemoryRequest) -> Dict[str, Any]:
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="text must not be empty.")
+    eid = expert_or_default(req.expert)
+    memory_id = remember(eid, req.kind, text, source="user")
+    return {"status": "stored", "id": memory_id, "expert": eid}
+
+
+@router.delete("/api/memory/{memory_id}")
+def delete_memory(memory_id: int) -> Dict[str, Any]:
+    if db.memories.delete(memory_id) == 0:
+        raise HTTPException(status_code=404, detail=f"No memory with id {memory_id}.")
+    return {"status": "deleted", "id": memory_id}
+
+
+@router.delete("/api/memory")
+def clear_memories(expert: Optional[str] = None) -> Dict[str, Any]:
+    removed = db.memories.delete_all(expert_or_default(expert) if expert else None)
+    return {"status": "cleared", "removed": removed}
