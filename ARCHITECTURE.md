@@ -327,7 +327,7 @@ That is not a pass/fail on one input; it is an accuracy over many, and it
 moves when a prompt changes and no code did.
 
 ```bash
-python -m evals.run --live
+.venv/bin/python -m evals.run --live
 ```
 
 ```

@@ -1,8 +1,12 @@
 """Score the agent's decisions.
 
-    python -m evals.run            # offline: routing, dispatch, grounding, time
-    python -m evals.run --live     # also the planner's tool choices (calls a provider)
-    python -m evals.run --show     # print every case, not just the failures
+    .venv/bin/python -m evals.run          # offline: routing, dispatch, grounding, time
+    .venv/bin/python -m evals.run --live   # also tool choice (calls a provider)
+    .venv/bin/python -m evals.run --show   # print passing cases too
+
+(`python` on its own is not the project's interpreter — the dependencies
+live in .venv. `source .venv/bin/activate` first if you prefer the short
+form.)
 
 Offline cases are deterministic: same input, same verdict, no network, about
 a second for all of them. The live set is not — a model picking tools is a

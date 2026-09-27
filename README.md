@@ -30,7 +30,7 @@ cp .env.example .env          # add one free API key
 | **Voice both ways** | Web Speech in, neural TTS out, streamed so the first sentence is spoken while the rest is still being written. |
 | **Tool use, decided by the model** | Ten tools as JSON schemas; the model picks them, reads the results and decides again, up to four steps. "Play X and remind me to stretch" is two tools in an order nobody hard-coded. |
 | **Agents that consult each other** | Each specialist carries its own tools and its own model chain, and can put a question to another mid-turn: ask Vita about a fever *and* protein, and Forge answers the protein half. |
-| **Scored, not asserted** | `python -m evals.run` prints an accuracy per decision — routing, dispatch, grounding, time, tool choice. Currently 64/64. |
+| **Scored, not asserted** | `evals/` prints an accuracy per decision — routing, dispatch, grounding, time, tool choice. Currently 64/64. |
 
 ---
 
