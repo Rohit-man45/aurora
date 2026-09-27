@@ -1,0 +1,64 @@
+"""The FastAPI application: lifespan, middleware, routers, static files."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+import os
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from aurora import __version__
+from aurora.api import mount
+from aurora.config import DB_PATH, DEFAULT_MODEL, STATIC_DIR
+from aurora.db import _conn, _db_lock, init_db
+from aurora.llm import PROVIDERS, ready_providers
+from aurora.voice import tts_engine
+
+
+# --------------------------------------------------------------------------- #
+# App
+# --------------------------------------------------------------------------- #
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    def masked(env: str) -> str:
+        val = os.getenv(env, "").strip()
+        if not val:
+            return "—"
+        return (val[:6] + "…" + val[-4:]) if len(val) > 12 else "(short)"
+
+    live = ready_providers()
+    print(f"[aurora] model={DEFAULT_MODEL}  tts={tts_engine()}  db={DB_PATH}", flush=True)
+    for pid, spec in PROVIDERS.items():
+        mark = "on " if pid in live else "off"
+        print(f"[aurora]   {mark} {spec['label']:<18} {spec['env']}={masked(spec['env'])}",
+              flush=True)
+    if len(live) < 2:
+        missing = [PROVIDERS[p]["keys_url"] for p in PROVIDERS if p not in live]
+        print("[aurora]   only one provider configured — add a free key to raise the "
+              "daily ceiling: " + ", ".join(missing), flush=True)
+    yield
+    with _db_lock:
+        _conn.close()
+
+
+def create_app() -> FastAPI:
+    """Assemble the application: routers first, static files last — the static
+    mount is greedy, so anything registered below it would never be reached."""
+    app = FastAPI(title="Aurora Multimodal Companion",
+                  version=__version__, lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    mount(app)
+    app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+    return app
+
+
+app = create_app()

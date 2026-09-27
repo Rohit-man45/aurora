@@ -1,0 +1,261 @@
+# Architecture
+
+This document is the long version of the README: what each part does, why it
+is shaped that way, and what the trade-off was. If you are here to understand
+one thing, start with [the loop](#the-loop).
+
+---
+
+## The shape of it
+
+```
+                         browser (one page, no build step)
+                                      │  fetch / SSE / <audio>
+ ┌────────────────────────────────────┼────────────────────────────────────┐
+ │  FastAPI                           ▼                                     │
+ │   api/system   api/chat   api/skills   api/mind      ← thin: parse, call │
+ │                    │                                                     │
+ │                    ▼                                                     │
+ │                 agent.py           ← perceive · route · retrieve ·       │
+ │                    │                 compose · act · learn               │
+ │      ┌─────────────┼─────────────┬──────────────┐                        │
+ │      ▼             ▼             ▼              ▼                        │
+ │   router      skills/*        prompt           llm         memory       │
+ │   experts     (9 of them)    (context)      (failover)    learning      │
+ │      └─────────────┴─────────────┴──────────────┴─────────────┘          │
+ │                                   ▼                                      │
+ │                              db.py  →  agent_memory.db                   │
+ └──────────────────────────────────────────────────────────────────────────┘
+```
+
+Dependencies point downwards only:
+
+```
+config → db → llm → experts/router → memory/learning → skills → prompt → agent → api → app
+```
+
+No cycles. That is not tidiness for its own sake: it is what lets you open
+`skills/library.py` and understand it without holding the rest in your head.
+
+---
+
+## The loop
+
+`aurora/agent.py`. One turn, always the same five phases, each one writing to
+a `Trace`.
+
+### 1. perceive
+
+`perceive(body)` turns a JSON body or a multipart form into a `Turn` — a
+frozen-in-practice record of what the person did: text, an optional camera
+frame, an optional document, which expert they were talking to, whether
+auto-routing is on. Endpoints do nothing else. Two transports (JSON and
+form-data), one normalisation.
+
+### 2. shortcut — the phase most agents skip
+
+```python
+done = shortcut(turn, trace)
+if done is not None:
+    return done                      # no model was called
+```
+
+Two skills answer deterministically:
+
+- **reminders** — `parse_reminder` handles "tonight at 9", "in two hours",
+  "tomorrow morning" with a regex and `datetime`. A language model is worse
+  at this in every way that matters: slower, costlier, and occasionally
+  confident about the wrong date. Determinism is the feature.
+- **viewer** — "play X", "open Y", "search Z in Wikipedia" resolve to a
+  payload the page renders itself.
+
+Roughly a third of real turns end here. That is the difference between an
+agent that plans and a wrapper that forwards everything to an LLM.
+
+### 3. route
+
+`route_expert(text, current, depth)` scores the message against each
+specialist's term table, then applies hysteresis:
+
+| guard | why |
+|---|---|
+| emergency override first | "there's no reason to live" scores zero for every expert. Crisis phrasing carries no keywords, so it is matched explicitly and routed before scoring happens at all. |
+| floor | a weak match should not pull someone out of a consultation… |
+| …but a *lower* floor at the front door | nothing is being interrupted on turn one, so "I have a fever" (one strong term) is enough to reach the health expert. This was a real bug: it used to be answered by the all-rounder. |
+| growing margin with depth | the deeper the consultation, the more decisively a challenger must win. |
+| aside markers | "…too", "also…", "by the way" mark a remark appended to the current subject, not a new one. |
+| explicit topic change | "forget that, let's talk about training" resets both the margin and the floor. |
+
+### 4. retrieve
+
+Four sources, in a deliberate order:
+
+1. **memory** — embedded, cosine-gated, with a lexical fallback when the
+   embedding service is unavailable.
+2. **the person's own documents** — searched *before* the web, because "what
+   do my results say" means the file they uploaded. Getting this order wrong
+   once put a sleep-deprivation article in front of someone's blood test.
+3. **the web** — only when the question needs today. The guard is
+   conservative on purpose: a needless search is a second of silence in a
+   spoken conversation.
+4. **reference images** — fetched on a background thread so the first token
+   is never delayed; if they are still loading when the reply ends, they
+   arrive as a later event and the page attaches them under the answer.
+
+### 5. compose
+
+`prompt.build_system_instruction` is the whole context-engineering step in
+one readable function: persona, protocol, relevant memories (with strict
+framing so they are never recited back or mistaken for the present turn),
+any advice withdrawn this turn, retrieved sources numbered off **one** list
+(documents first — two blocks each numbering from `[1]` makes every citation
+a coin toss), then the learned rules.
+
+### 6. act
+
+`candidate_models()` builds the chain: the expert's preferred model, then
+the rest by measured latency, skipping anything currently rate-limited. The
+streaming path tries each in turn, and a failure *before any text has been
+emitted* is invisible — it restarts on the next model. Once a token has been
+sent the chain stops, because you cannot restart a reply without repeating
+it.
+
+### 7. learn
+
+The turn is logged first, then mined — in that order, so the miner sees the
+exchange it is mining. Memory extraction and standing-advice mining run on
+background threads and at most every few turns; a reaction in this turn
+("that worked", "no, I said…") adjusts the confidence of the rules that were
+active on the *previous* one.
+
+---
+
+## The parts
+
+### `llm.py` — three providers, one call site
+
+`PROVIDERS` describes Gemini, Groq and OpenRouter; two of the three speak the
+OpenAI wire format, so everything funnels through `to_openai_messages` and
+one client. `CATALOG` carries measured latency ranks. `strip_reasoning`
+exists because some open models emit `<think>` blocks that must never reach
+a person's ears.
+
+The interesting decision is where failover lives: **below** the agent. The
+agent asks for a model and gets text back; retries, dead-model tracking and
+quota accounting are the layer's business, not the loop's.
+
+### `memory.py` — recall, not storage
+
+Storage is easy; deciding what is *relevant to this message* is the job.
+Memories are embedded and gated on cosine similarity, with the gate tuned
+upwards after a lab result from one conversation leaked into a dinner
+question in another. Reconciliation matters as much: without it, "I'm
+vegetarian" and "I eat chicken now" both sit in the context and the model
+picks one at random.
+
+### `learning.py` — correction becomes rule
+
+A complaint triggers a reflection pass that synthesises a candidate rule;
+rules have confidence, get reinforced when they are active on a turn that
+goes well, and decay out of the active set when they do not. The active set
+is capped — an agent carrying forty rules into every prompt is not learning,
+it is accumulating.
+
+### `skills/` — capability, registered
+
+Each module is one capability behind a plain function, and
+`skills/__init__.py` is the registry the agent, `/api/skills` and this
+document all read. A skill declares its `kind`:
+
+- **deterministic** — never calls a model (reminders, viewer)
+- **retrieval** — fetches context for the model to ground on (library, web,
+  references, memory)
+- **generative** — calls a model itself (vision, documents, standing advice,
+  handover)
+
+The honest accounting matters. "Ten skills" sounds like ten model calls; the
+registry shows that two cost nothing and four only ever add context.
+
+### `skills/vision.py` — three passes, not one
+
+Asking a vision model "where is the mouse?" gets a confident, wrong box.
+What works: a **grid** pass over an overlaid coordinate grid, a **refine**
+pass on the crop, and a **verify** pass that is allowed to say no. Slower,
+and right — and when it is not sure it says so, which the single-pass
+version never did.
+
+### `voice.py` — sanitise, don't ask
+
+Every reply is spoken, so markdown is stripped server-side. Asking the model
+not to use markdown works most of the time, and "most of the time" means a
+voice reading asterisks aloud to somebody.
+
+---
+
+## Data
+
+One SQLite file, `agent_memory.db`:
+
+| table | holds |
+|---|---|
+| `chat_sessions`, `conversation_history` | transcripts |
+| `agent_memories` | durable facts, with embeddings |
+| `agent_rules`, `feedback_signals` | learned rules and the evidence for them |
+| `reminders` | parsed reminders |
+| `documents`, `doc_chunks` | the library, chunked for retrieval |
+| `standing_advice` | the ledger, with what would invalidate each item |
+| `model_usage` | per-provider quota accounting |
+
+One connection guarded by one lock. For a single-user agent that is the
+right amount of database; the schema migration story is `init_db()` adding
+columns it finds missing.
+
+---
+
+## Privacy and platform
+
+No OS automation anywhere — no shell, no AppleScript, no screen capture. An
+action is a payload the page renders: a player, a site, an `.ics` file to
+save, a `mailto:` link. That is why there is never a permission prompt and
+why the same build behaves identically on macOS, Windows, Android and iOS.
+Anything outward-facing (a calendar event, a draft message) is confirmed
+before it happens, and only the person's own words can trigger an action —
+never text the agent read on a page.
+
+---
+
+## Testing
+
+73 tests, no network, about two seconds:
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+They cover the decisions that fail *quietly*: routing (including every case
+that was once wrong), the deterministic skills, the grounding guards, the
+voice sanitiser, the loop's phase order, model failover, and that every
+router is still mounted. `conftest.py` points `AURORA_TEST_DB` at a temp file
+before `aurora` is imported, so a test run cannot touch real data.
+
+The most valuable assertion in the suite is a negative one:
+
+```python
+def test_a_reminder_never_reaches_a_model(monkeypatch):
+    monkeypatch.setattr(agent, "generate", lambda *a, **k: called.append(1))
+    ...
+    assert called == []
+```
+
+---
+
+## Trade-offs I would defend
+
+| decision | cost | why anyway |
+|---|---|---|
+| Keyword router, not a classifier | needs hand-tuning | transparent, instant, free, and every decision is explainable in a trace. The traces are the training set for the classifier that replaces it. |
+| SQLite, one file | no concurrent writers | it is a single-user agent; the whole memory is inspectable with one tool. |
+| Deterministic skills first | more code than "let the model decide" | a third of turns get faster, free and unhallucinatable. |
+| Prompts beside their capability | no single prompt registry | you read a capability and its instructions together, and they change together. |
+| Server-side markdown stripping | duplicates a model instruction | the model complies most of the time; a voice agent needs always. |
+| Streaming as the default path | two code paths (buffered and streamed) | it hides the neural-TTS round trip inside generation time instead of adding to it. |

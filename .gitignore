@@ -6,3 +6,4 @@ agent_memory.db
 *.bak
 backend.py.bak
 .DS_Store
+.pytest_cache/

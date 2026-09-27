@@ -29,4 +29,4 @@ if "%GEMINI_API_KEY%"=="" (
 )
 
 echo ==^> Serving on http://localhost:8000
-python -m uvicorn backend:app --reload --port 8000
+python -m uvicorn aurora.app:app --reload --port 8000

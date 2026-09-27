@@ -30,4 +30,4 @@ if [ -z "${GEMINI_API_KEY:-}" ]; then
 fi
 
 echo "==> Serving on http://localhost:8000"
-exec uvicorn backend:app --reload --port 8000
+exec uvicorn aurora.app:app --reload --port 8000
