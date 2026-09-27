@@ -13,7 +13,7 @@ one thing, start with [the loop](#the-loop).
                                       │  fetch / SSE / <audio>
  ┌────────────────────────────────────┼────────────────────────────────────┐
  │  FastAPI                           ▼                                     │
- │   api/system   api/chat   api/skills   api/mind      ← thin: parse, call │
+ │   api/*  one router per feature, Pydantic bodies     ← thin: parse, call │
  │                    │                                                     │
  │                    ▼                                                     │
  │                 agent.py           ← perceive · route · retrieve ·       │
@@ -21,11 +21,11 @@ one thing, start with [the loop](#the-loop).
  │      ┌─────────────┼──────────────┬─────────────┬──────────┐             │
  │      ▼             ▼              ▼             ▼          ▼             │
  │   router       planner.py       prompt         llm       memory          │
- │   experts    ↕ tools.py (9)    (context)    (failover)   learning        │
+ │   experts    ↕ tools.py (14)   (context)    (failover)   learning        │
  │              ↕ skills/* ─── the code the tools actually run              │
  │      └─────────────┴─────────────┴──────────────┴─────────────┘          │
  │                                   ▼                                      │
- │                              db.py  →  agent_memory.db                   │
+ │                        db/ (all SQL)  →  agent_memory.db                 │
  └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -48,11 +48,11 @@ No cycles. That is not tidiness for its own sake: it is what lets you open
 
 ### 1. perceive
 
-`perceive(body)` turns a JSON body or a multipart form into a `Turn` — a
-frozen-in-practice record of what the person did: text, an optional camera
+`perceive(body)` turns a request into a `Turn`: the text, an optional camera
 frame, an optional document, which expert they were talking to, whether
-auto-routing is on. Endpoints do nothing else. Two transports (JSON and
-form-data), one normalisation.
+auto-routing is on. FastAPI has already validated the body — `ChatRequest`
+for JSON, `ChatUpload` (the same fields plus a file) for `/api/chat/upload` —
+so the endpoints do nothing but build the turn and hand it over.
 
 ### 2. shortcut — the phase most agents skip
 
@@ -95,8 +95,8 @@ specialist's term table, then applies hysteresis:
 
 Two ways to get context, and the trace always says which ran.
 
-**Planned (the default).** `planner.plan()` shows the model nine tool
-schemas and runs its choices:
+**Planned (the default).** `plan_steps()` shows the model its own agent's
+tools, out of fourteen, and runs its choices:
 
 ```
  model ──asks for──▶ show_in_page {"request": "play beautiful now by zedd"}
@@ -117,7 +117,7 @@ Four properties make this safe to leave running in a voice product:
 | **Bounded** | `MAX_STEPS = 4`, `MAX_SECONDS = 12`, and a `stopped` reason on every result (`done` / `budget` / `timeout` / `unavailable` / `error`). |
 | **Never raises** | A tool failure is an *observation* the model can read and react to ("no documents matched"), not an exception that ends the turn. |
 | **Cannot reach across sessions** | `session_id` and `expert` are bound by the dispatcher, never accepted from the model. The schema is the whole interface. |
-| **Degrades to the old path** | No tool-capable provider, or `AURORA_PLANNER=0`, and the guards below run instead. |
+| **Degrades to the old path** | No tool-capable provider, a planner that is rate-limited, or `AURORA_PLANNER=0`: the guards below run instead, and the answering model is told no tool ran so it cannot claim one did. |
 
 The planner *gathers*; it never writes the reply. Results are filed into the
 same fields the guards would have filled — passages become citable sources,
@@ -150,11 +150,15 @@ a coin toss), then the learned rules.
 ### 6. act
 
 `candidate_models()` builds the chain: the expert's preferred model, then
-the rest by measured latency, skipping anything currently rate-limited. The
-streaming path tries each in turn, and a failure *before any text has been
+the rest by measured latency, skipping anything currently rate-limited.
+`stream_reply()` tries each in turn, and a failure *before any text has been
 emitted* is invisible — it restarts on the next model. Once a token has been
 sent the chain stops, because you cannot restart a reply without repeating
 it.
+
+`respond()` (the whole reply at once) and `stream()` (as it is written) share
+every step but this one, and build their final payload with the same
+`answer_payload()`.
 
 ### 7. learn
 
@@ -168,13 +172,16 @@ active on the *previous* one.
 
 ## The parts
 
-### `llm.py` — three providers, one call site
+### `llm.py` — three providers, one client
 
-`PROVIDERS` describes Gemini, Groq and OpenRouter; two of the three speak the
-OpenAI wire format, so everything funnels through `to_openai_messages` and
-one client. `CATALOG` carries measured latency ranks. `strip_reasoning`
-exists because some open models emit `<think>` blocks that must never reach
-a person's ears.
+Gemini, Groq and OpenRouter all speak the OpenAI chat format (Gemini through
+its OpenAI-compatible endpoint), so one SDK talks to all three: `PROVIDERS`
+holds each one's base URL and key name, and `client(provider)` returns a
+cached `OpenAI` client. Messages are built with `llm.user(text, image=...)`
+and `llm.assistant(text)`; a picture or a PDF travels as a base64 data URL.
+Embeddings (`gemini-embedding-001`, 768 dimensions) use the same client.
+`CATALOG` carries measured latency ranks. `strip_reasoning` exists because
+some open models emit `<think>` blocks that must never reach a person's ears.
 
 The interesting decision is where failover lives: **below** the agent. The
 agent asks for a model and gets text back; retries, dead-model tracking and
@@ -285,23 +292,38 @@ voice reading asterisks aloud to somebody.
 
 ---
 
+### `api/` and `schemas.py` — plain FastAPI
+
+One small router per feature (`chat`, `speech`, `vision`, `player`, `files`,
+`library`, `reminders`, `standing`, `sessions`, `memory`, `learning`,
+`system`), each tagged so `/docs` is grouped the same way. Every request body
+is a Pydantic model in `schemas.py`, so a missing or mistyped field is a 422
+before the endpoint runs. An endpoint validates, calls one function, and
+returns what it got.
+
+---
+
 ## Data
 
-One SQLite file, `agent_memory.db`:
+One SQLite file, `agent_memory.db`, and every SQL statement in the project
+lives in the `aurora/db/` package, one file per table:
 
-| table | holds |
-|---|---|
-| `chat_sessions`, `conversation_history` | transcripts |
-| `agent_memories` | durable facts, with embeddings |
-| `agent_rules`, `feedback_signals` | learned rules and the evidence for them |
-| `reminders` | parsed reminders |
-| `documents`, `doc_chunks` | the library, chunked for retrieval |
-| `standing_advice` | the ledger, with what would invalidate each item |
-| `model_usage` | per-provider quota accounting |
+| file | table | holds |
+|---|---|---|
+| `db/sessions.py` | `chat_sessions`, `conversation_history` | transcripts |
+| `db/memories.py` | `memories` | durable facts, with embeddings |
+| `db/rules.py` | `agent_rules`, `learning_signals` | learned rules and the evidence for them |
+| `db/reminders.py` | `reminders` | parsed reminders |
+| `db/documents.py` | `documents`, `doc_chunks` | the library, chunked for retrieval |
+| `db/standing.py` | `standing_advice` | the ledger, with what would invalidate each item |
+| `db/quota.py` | `quota_usage` | requests and tokens per model per day |
 
-One connection guarded by one lock. For a single-user agent that is the
-right amount of database; the schema migration story is `init_db()` adding
-columns it finds missing.
+`db/core.py` has four helpers — `rows`, `row`, `run` and `transaction` — over
+one connection guarded by one lock, and every function returns plain dicts,
+so callers read like ordinary Python: `db.sessions.history(session_id, 12)`.
+`db/schema.py` creates the tables; the migration story is `init_db()` adding
+columns it finds missing. For a single-user agent that is the right amount
+of database.
 
 ---
 
@@ -321,7 +343,7 @@ never text the agent read on a page.
 
 Two different questions, kept apart on purpose.
 
-**Tests** ask *does the machinery work* — 148 of them, no network, ~3s:
+**Tests** ask *does the machinery work* — 156 of them, no network, ~3s:
 
 ```bash
 .venv/bin/python -m pytest -q
@@ -335,7 +357,9 @@ router is still mounted. The planner is tested against a scripted model
 tools, malformed arguments, a provider that dies mid-loop — because a loop
 whose behaviour is otherwise a sample from a distribution is not testable
 any other way. `conftest.py` points `AURORA_TEST_DB` at a temp file
-before `aurora` is imported, so a test run cannot touch real data.
+before `aurora` is imported, so a test run cannot touch real data, and turns
+off the background memory miners, so it cannot reach a model either — the
+suite passes with the network blocked.
 
 The most valuable assertion in the suite is a negative one:
 
@@ -384,7 +408,7 @@ nothing.
 | Model-driven tool loop **and** deterministic shortcuts | two paths to reason about | a single plain request is a millisecond on the fast path; a compound one needs a planner. Doing only the first gets "play X and remind me" wrong; doing only the second pays 600ms to be told "hi" needs no tools. |
 | Planner on a fast model, answer on the expert's | a second model in the turn | tool choice is an easy call and latency is a feature; persona and protocol stay with the specialist. |
 | Agents delegate one level, never recursively | a specialist cannot chase a follow-up | a second opinion does not need to go shopping to be useful, and depth is where loops and latency live. |
-| Per-agent tool allowlists | five lists to maintain | a mindfulness coach reading someone's medical documents is a bug, not a feature — and nine irrelevant schemas in every prompt is slower for no gain. |
+| Per-agent tool allowlists | five lists to maintain | a mindfulness coach reading someone's medical documents is a bug, not a feature — and fourteen schemas in every prompt, most of them irrelevant, is slower for no gain. |
 | Keyword router, not a classifier | needs hand-tuning | transparent, instant, free, and every decision is explainable in a trace. The traces are the training set for the classifier that replaces it. |
 | SQLite, one file | no concurrent writers | it is a single-user agent; the whole memory is inspectable with one tool. |
 | Deterministic skills first | more code than "let the model decide" | a third of turns get faster, free and unhallucinatable. |

@@ -182,8 +182,9 @@ symptom) that six months of reading the code had not surfaced.
 ```
 aurora/
   config.py       settings, quotas
-  db.py           one SQLite file, one guarded connection
-  llm.py          three providers behind one call site, with failover
+  db/             all the SQL: one small file per table (sessions, rules,
+                  memories, documents, reminders, standing, quota)
+  llm.py          one OpenAI client for Gemini, Groq and OpenRouter, with failover
   experts.py      the seven agents and their protocols
   router.py       who answers this turn
   memory.py       semantic memory: embed, recall, reconcile, decay
@@ -195,9 +196,12 @@ aurora/
   skills/         authoring (PDF/Word) · imaging (memes, crops, GIFs)
                   reminders · viewer · library · web · references
                   vision · documents · standing advice · handover
-  api/            system · chat · skills · mind
+  schemas.py      a Pydantic model for every request body
+  api/            one small router per feature: chat · speech · vision · player ·
+                  files · library · reminders · standing · sessions · memory ·
+                  learning · system
   app.py          create_app()
-tests/            148 tests, no network, ~3s
+tests/            156 tests, no network, ~3s
 evals/            72 scored decisions: routing, dispatch, grounding, time, tools
 ```
 
@@ -212,7 +216,7 @@ cycles, which is what makes it possible to read any one file on its own.
 ```bash
 ./run.sh                             # macOS / Linux
 run.bat                              # Windows
-.venv/bin/python -m pytest -q        # 148 tests, offline, ~3s
+.venv/bin/python -m pytest -q        # 156 tests, offline, ~3s
 .venv/bin/python -m evals.run        # the scorecard, offline
 .venv/bin/python -m evals.run --live # …including the planner's tool choices
 ```
@@ -234,14 +238,36 @@ next one takes the turn and the person never sees it.
 
 | Endpoint | |
 |---|---|
-| `POST /api/chat` | one turn, answered in full (used for uploads) |
+| `POST /api/chat` | one turn, answered in full |
 | `POST /api/chat/stream` | one turn, streamed as server-sent events |
+| `POST /api/chat/upload` | one turn with a file attached (form data) |
 | `GET /api/trace` | what the agent decided, last 10 turns |
 | `GET /api/skills` | the capability registry, and the tools the model is offered |
 | `GET /api/health` | readiness, active engine, provider status |
-| `GET /docs` | the generated OpenAPI browser |
+| `GET /docs` | the generated OpenAPI browser, grouped by feature |
 
 ---
+
+## How a request moves through the backend
+
+Plain FastAPI, in four layers, each calling only the one below it:
+
+```
+api/reminders.py     @router.post("/api/reminders")  def add_reminder(req: ReminderRequest)
+      │              FastAPI has already validated the body against the Pydantic model
+      ▼
+skills/reminders.py  reminder_add(subject, due_at, expert, session_id)     the logic
+      │
+      ▼
+db/reminders.py      db.reminders.add(...)   →   INSERT INTO reminders ...  the SQL
+      │
+      ▼
+agent_memory.db      one SQLite file
+```
+
+A conversation turn is the same shape with the agent in the middle:
+`api/chat.py` builds a `Turn` from the `ChatRequest` and calls
+`agent.respond(turn)` or `agent.stream(turn)`.
 
 ## Things worth knowing before you read the code
 
@@ -265,7 +291,7 @@ next one takes the turn and the person never sees it.
 - Replace the keyword router with a small classifier trained on the traces —
   the data collection is already there, and the eval suite is the scoreboard
   to prove it is better before it ships.
-- A repository layer: SQL is currently written in a dozen modules against one
-  shared connection, which is the weakest part of the codebase.
+- Response models for the endpoints whose shape is fixed, so `/docs` shows
+  what comes back as well as what goes in.
 - Long-horizon goals — "track this and check in weekly" — on top of the
   standing-advice ledger that already exists.
