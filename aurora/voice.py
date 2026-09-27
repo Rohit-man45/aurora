@@ -18,10 +18,8 @@ from aurora.config import EDGE_PITCH, EDGE_RATE, TTS_MAX_CHARS
 
 SPEAKABLE = re.compile(r"[*_`#>\[\]()]|https?://\S+")
 
-# Markdown that has to go before a reply is shown OR spoken. The models are
-# told plainly not to emit it and mostly obey, but "mostly" is not a guarantee,
-# and a lapse reaches the user as a literal "**" on screen and the spoken word
-# "asterisk" in their ear. This is the guarantee.
+# Markdown stripped from every reply, because models only mostly obey
+# "no markdown", and "**" would be read aloud as "asterisk".
 _MD_FENCE   = re.compile(r"```[\s\S]*?```|~~~[\s\S]*?~~~")
 _MD_BULLET  = re.compile(r"(?m)^[ \t]*(?:[-*+\u2022\u2023\u25e6]|\d{1,2}[.)])[ \t]+")
 _MD_HEADING = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]*")

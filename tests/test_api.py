@@ -61,13 +61,22 @@ def test_a_skill_turn_needs_no_model(client):
 # FastAPI checks each body against its Pydantic model before the endpoint
 # runs; these pin down that the models are wired to the right routes.
 
-def test_a_file_turn_goes_to_the_upload_endpoint(client):
-    r = client.post("/api/chat/upload",
-                    data={"text": "remind me to call mum tomorrow at 10",
-                          "session_id": "api-upload"},
+def test_a_file_turn_goes_to_the_upload_endpoint(client, monkeypatch):
+    from aurora import agent
+    seen = {}
+
+    def fake_generate(messages, model, **kw):
+        seen["prompt"] = str(messages[-1]["content"])
+        return {"text": "It says to buy milk.", "model_used": "test:model", "latency_ms": 1,
+                "prompt_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+
+    monkeypatch.setattr(agent, "generate", fake_generate)
+    r = client.post("/api/chat/upload", data={"text": "what does it say?", "session_id": "api-upload"},
                     files={"file": ("notes.txt", b"Buy milk. Call mum.", "text/plain")})
     assert r.status_code == 200
-    assert "I will remind you" in r.json()["reply"]
+    assert r.json()["reply"] == "It says to buy milk."
+    assert r.json()["document"]["name"] == "notes.txt"
+    assert "Buy milk. Call mum." in seen["prompt"]          # the file reached the model
 
 
 def test_the_upload_endpoint_needs_a_file(client):

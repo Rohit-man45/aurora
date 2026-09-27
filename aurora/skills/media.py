@@ -13,20 +13,18 @@ import re
 import time
 import urllib.parse
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
 from aurora.llm import generate_json
-from aurora.skills.references import _last_topic, reference_subject, references_for
+from aurora.skills.references import last_topic, reference_subject, references_for
 
 
 # --------------------------------------------------------------------------- #
 # In-app viewer
 #
-# Nothing here touches the operating system. "Play a video", "play a song" and
-# "open a website" all resolve to a URL the page embeds in its own panel — the
-# same way a chat app shows a video beside the conversation. No AppleScript,
-# no launching apps, no screen access, and therefore no macOS permission
-# prompt, ever. The only network traffic is to the site the person asked for.
+# Nothing here touches the operating system: videos, songs and websites are
+# URLs the page shows in its own panel, so no permission prompts, ever.
 # --------------------------------------------------------------------------- #
 
 YT_UA = {"User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -106,13 +104,8 @@ def youtube_search(query: str, limit: int = 6) -> List[Dict[str, str]]:
             "desc": desc[:280],
             "thumb": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
             "poster": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-            # Privacy-enhanced domain: YouTube sets no tracking cookies unless
-            # the person actually plays the video.
-            # enablejsapi lets the page hear the player's own error events, so
-            # a video whose owner disabled embedding is skipped automatically
-            # instead of sitting there saying "unavailable".
-            # controls=0: the page draws its own player chrome over the video,
-            # so YouTube's bar would only double up.
+            # nocookie: no tracking until played. enablejsapi: the page hears
+            # "embedding disabled" errors and skips on. controls=0: own controls.
             "embed": (f"https://www.youtube-nocookie.com/embed/{vid}?autoplay=1&rel=0&enablejsapi=1"
                       f"&playsinline=1&controls=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0"),
             "watch": f"https://www.youtube.com/watch?v={vid}",
@@ -290,11 +283,8 @@ def resolve_view(text: str) -> Optional[Dict[str, Any]]:
     if not raw or not VIEW_HINT.search(raw) or VIEW_NOT.search(raw):
         return None
 
-    # Player, volume, calendar, drafts and maps — all things the page does
-    # itself. Checked first because "pause" and "next" are one word and would
-    # otherwise fall to the music matcher.
-    # "search X in wikipedia" — the site names where to look, and the site's
-    # own search is what opens. Wikipedia goes straight to the article.
+    # One-word commands ("pause", "next") first, before the music matcher.
+    # "search X in wikipedia" opens that site's own search.
     m = _V_SITE_SEARCH.search(raw)
     if m:
         what, site = m.group(1).strip(), m.group(2).lower().replace(" ", "")
@@ -605,157 +595,207 @@ def _spoken_when(d: dt.datetime) -> str:
     return d.strftime("%A %-d %B at %-I:%M %p").replace("AM", "am").replace("PM", "pm")
 
 
-def view_payload(req: Dict[str, Any], session_id: str = "") -> Dict[str, Any]:
-    """Resolve a request into what the panel needs, and what Aurora says."""
-    kind = req.get("kind")
+# ── what each kind of viewer request shows ────────────────────────────────
+# view_payload looks the request's kind up in VIEWERS below. Each function
+# returns what the panel needs plus "say", the sentence Aurora speaks.
 
-    if kind == "references":
-        q = req.get("query") or ""
-        if q == "__last__":
-            # "show references" on its own means the thing we were just
-            # talking about.
-            q = _last_topic.get(session_id, "")
-            if not q:
-                return {"kind": "references", "ok": False,
-                        "say": "References for what? Name the thing and I will show you."}
-        refs = references_for(reference_subject(q) or q)
-        if not refs:
+def references_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+    """Pictures and the article about a thing."""
+    q = req.get("query") or ""
+    if q == "__last__":
+        # "show references" on its own means the thing we were just discussing.
+        q = last_topic.get(session_id, "")
+        if not q:
             return {"kind": "references", "ok": False,
-                    "say": f"I could not find references for {q}."}
-        _last_topic[session_id] = refs["subject"]
-        n = len(refs["images"])
-        say = (f"Here is {refs['subject']}" + (f" — {refs['description']}." if refs.get("description") else ".")
-               + (f" {n} picture{'s' if n != 1 else ''} and the article." if n else " The article is in the panel."))
-        out = {"kind": "references", "ok": True, "say": say, **refs}
-        if req.get("open_article"):
-            out["open_url"] = refs["links"][0]["url"]
-        return out
+                    "say": "References for what? Name the thing and I will show you."}
+    refs = references_for(reference_subject(q) or q)
+    if not refs:
+        return {"kind": "references", "ok": False, "say": f"I could not find references for {q}."}
+    last_topic[session_id] = refs["subject"]
 
-    if kind == "player":
-        cmd = req.get("command") or "play"
-        said = {"play": "Playing.", "pause": "Paused.", "next": "Next one.",
-                "previous": "Going back.", "close": "Closing the player."}.get(cmd, "Done.")
-        return {"kind": "player", "ok": True, "command": cmd, "say": said}
+    n = len(refs["images"])
+    say = f"Here is {refs['subject']}"
+    say += f" — {refs['description']}." if refs.get("description") else "."
+    say += f" {n} picture{'s' if n != 1 else ''} and the article." if n else " The article is in the panel."
+    out = {"kind": "references", "ok": True, "say": say, **refs}
+    if req.get("open_article"):
+        out["open_url"] = refs["links"][0]["url"]
+    return out
 
-    if kind == "volume":
-        if "delta" in req:
-            return {"kind": "volume", "ok": True, "delta": int(req["delta"]),
-                    "say": "Louder." if req["delta"] > 0 else "Quieter."}
-        lvl = max(0, min(100, int(req.get("level") or 0)))
-        return {"kind": "volume", "ok": True, "level": lvl,
-                "say": "Muted." if lvl == 0 else f"Volume {lvl} percent."}
 
-    if kind == "maps":
-        q = req.get("query") or ""
-        url = "https://www.google.com/maps/search/?api=1&query=" + urllib.parse.quote_plus(q)
-        return {"kind": "open", "ok": True, "url": url, "say": f"Showing {q} on the map."}
+PLAYER_SAYS = {"play": "Playing.", "pause": "Paused.", "next": "Next one.",
+               "previous": "Going back.", "close": "Closing the player."}
 
-    if kind == "calendar":
-        d = _details(req.get("text") or "", "calendar event")
-        name = str(d.get("title") or "").strip()
+
+def player_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+    """Play, pause, next, previous, close."""
+    cmd = req.get("command") or "play"
+    return {"kind": "player", "ok": True, "command": cmd, "say": PLAYER_SAYS.get(cmd, "Done.")}
+
+
+def volume_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+    """"Louder" moves the volume; "volume 30" sets it."""
+    if "delta" in req:
+        return {"kind": "volume", "ok": True, "delta": int(req["delta"]),
+                "say": "Louder." if req["delta"] > 0 else "Quieter."}
+    level = max(0, min(100, int(req.get("level") or 0)))
+    return {"kind": "volume", "ok": True, "level": level,
+            "say": "Muted." if level == 0 else f"Volume {level} percent."}
+
+
+def maps_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+    q = req.get("query") or ""
+    url = "https://www.google.com/maps/search/?api=1&query=" + urllib.parse.quote_plus(q)
+    return {"kind": "open", "ok": True, "url": url, "say": f"Showing {q} on the map."}
+
+
+def calendar_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+    """An event to add, as an .ics file or a Google Calendar link. Nothing is
+    added until the person confirms on the page."""
+    d = _details(req.get("text") or "", "calendar event")
+    name = str(d.get("title") or "").strip()
+    try:
+        begin = dt.datetime.fromisoformat(str(d.get("start") or ""))
+    except ValueError:
+        begin = None
+    if not name or not begin:
+        return {"kind": "calendar", "ok": False,
+                "say": "I could not work out the event and time — say something "
+                       "like 'add dentist to my calendar tomorrow at 3pm'."}
+    try:
+        minutes = max(5, min(1440, int(float(d.get("minutes") or 60))))
+    except (TypeError, ValueError, OverflowError):
+        minutes = 60
+    end = begin + dt.timedelta(minutes=minutes)
+    notes = str(d.get("notes") or "")
+
+    fmt = "%Y%m%dT%H%M%S"
+    gcal = "https://calendar.google.com/calendar/render?" + urllib.parse.urlencode({
+        "action": "TEMPLATE", "text": name,
+        "dates": f"{begin.strftime(fmt)}/{end.strftime(fmt)}",
+        "details": notes or "Added by Aurora"})
+    when = _spoken_when(begin)
+    return {"kind": "calendar", "ok": True, "confirm": True,
+            "title": name, "when": when, "minutes": minutes,
+            "gcal": gcal, "ics": _ics(name, begin, end, notes),
+            "filename": re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-").lower() + ".ics",
+            "say": f"“{name}”, {when}, {minutes} minutes. Add it to "
+                   "your calendar, or to Google Calendar — your choice."}
+
+
+def draft_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+    """An email or text message, drafted in the person's own app. Never sent."""
+    is_mail = req.get("kind") == "mail"
+    d = _details(req.get("text") or "", "email" if is_mail else "text message")
+    to = str(d.get("to") or "").strip()
+    body = str(d.get("body") or "").strip()
+    if is_mail:
+        query = urllib.parse.urlencode({"subject": str(d.get("subject") or ""), "body": body})
+        url = f"mailto:{urllib.parse.quote(to)}?{query}"
+    else:
+        url = f"sms:{urllib.parse.quote(to)}?&body={urllib.parse.quote(body)}"
+    what = "Email" if is_mail else "Message"
+    return {"kind": "open", "ok": True, "confirm": True, "url": url,
+            "draft": {"to": to, "subject": d.get("subject"), "body": body},
+            "say": f"{what} draft{(' to ' + to) if to else ''} ready — I have not sent it."}
+
+
+def youtube_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+    q = req.get("query") or ""
+    results = youtube_search(q, limit=10)
+    if not results:
+        return {"kind": "youtube", "ok": False, "say": f"I could not find {q} on YouTube just now."}
+    first = results[0]
+    say = f"Here is {first['title']}" + (f" by {first['channel']}." if first["channel"] else ".")
+    return {"kind": "youtube", "ok": True, "query": q, "results": results,
+            "current": first, "say": say}
+
+
+# Label uploads (VEVO, "Official", "Records") nearly always refuse to play
+# inside another page, so for music they go to the back of the list.
+LABEL_CHANNEL = re.compile(r"vevo|official|records|entertainment|\bmusic\b|t-series|"
+                           r"sony|universal|warner|emi\b", re.I)
+
+
+def _song_videos(track: Dict[str, Any], query: str) -> List[Dict[str, Any]]:
+    """YouTube uploads of the song, found by its real title and artist, while
+    the artist's top tracks and similar songs load for the player's lists:
+    three lookups, one wait."""
+    song = f"{track['title']} {track['artist']}" if track.get("artist") else query
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        videos = pool.submit(youtube_search, song, 10)
+        top = pool.submit(artist_top, track.get("artist_id"), track.get("title") or "")
+        similar = pool.submit(genre_top, track.get("genre") or "", track.get("artist") or "")
+        enrich_track(track, top, similar)
         try:
-            begin = dt.datetime.fromisoformat(str(d.get("start") or ""))
+            return videos.result()
         except Exception:
-            begin = None
-        if not name or not begin:
-            return {"kind": "calendar", "ok": False,
-                    "say": "I could not work out the event and time — say something "
-                           "like 'add dentist to my calendar tomorrow at 3pm'."}
-        try:
-            span = max(5, min(1440, int(float(d.get("minutes") or 60))))
-        except Exception:
-            span = 60
-        end = begin + dt.timedelta(minutes=span)
-        fmt = "%Y%m%dT%H%M%S"
-        gcal = "https://calendar.google.com/calendar/render?" + urllib.parse.urlencode({
-            "action": "TEMPLATE", "text": name,
-            "dates": f"{begin.strftime(fmt)}/{end.strftime(fmt)}",
-            "details": str(d.get("notes") or "Added by Aurora")})
-        return {"kind": "calendar", "ok": True, "confirm": True,
-                "title": name, "when": _spoken_when(begin), "minutes": span,
-                "gcal": gcal, "ics": _ics(name, begin, end, str(d.get("notes") or "")),
-                "filename": re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-").lower() + ".ics",
-                "say": f"“{name}”, {_spoken_when(begin)}, {span} minutes. Add it to "
-                       "your calendar, or to Google Calendar — your choice."}
+            return []
 
-    if kind in ("mail", "sms"):
-        d = _details(req.get("text") or "", "email" if kind == "mail" else "text message")
-        to = str(d.get("to") or "").strip()
-        body = str(d.get("body") or "").strip()
-        if kind == "mail":
-            q = urllib.parse.urlencode({"subject": str(d.get("subject") or ""), "body": body})
-            url = f"mailto:{urllib.parse.quote(to)}?{q}"
-            say = f"Email draft{(' to ' + to) if to else ''} ready — I have not sent it."
-        else:
-            url = f"sms:{urllib.parse.quote(to)}?&body={urllib.parse.quote(body)}"
-            say = f"Message draft{(' to ' + to) if to else ''} ready — I have not sent it."
-        return {"kind": "open", "ok": True, "confirm": True, "url": url,
-                "draft": {"to": to, "subject": d.get("subject"), "body": body},
-                "say": say}
 
-    if kind in ("youtube", "music"):
-        q = req.get("query") or ""
-        track = itunes_lookup(q) if kind == "music" else None
-        # Major labels (VEVO, "Official", "Records") block off-site playback
-        # almost without exception, so for music the pool is widened and
-        # label uploads are ranked last: the page will skip anything that
-        # refuses, and it should have somewhere to land. The pool is searched
-        # by the song's real name, so "play beautiful now" does not land on
-        # whatever upload happens to match two common words.
-        yt_q = (f"{track['title']} {track['artist']}" if track and track.get("artist") else q)
-        if kind == "music" and track:
-            # Three independent lookups, one wait.
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=3) as ex:
-                yt_f = ex.submit(youtube_search, yt_q, 10)
-                top_f = ex.submit(artist_top, track.get("artist_id"), track.get("title") or "")
-                sim_f = ex.submit(genre_top, track.get("genre") or "", track.get("artist") or "")
-                enrich_track(track, top_f, sim_f)
-                try:
-                    results = yt_f.result()
-                except Exception:
-                    results = []
-        else:
-            results = youtube_search(yt_q if kind == "music" else q, limit=10)
-        if kind == "music" and results:
-            LABEL = re.compile(r"vevo|official|records|entertainment|\bmusic\b|t-series|"
-                               r"sony|universal|warner|emi\b", re.I)
-            results = ([r for r in results if not LABEL.search(r.get("channel") or "")]
-                       + [r for r in results if LABEL.search(r.get("channel") or "")])
-        if not results and not (kind == "music" and track and track.get("preview")):
-            return {"kind": kind, "ok": False,
-                    "say": f"I could not find {req.get('query')} on YouTube just now."}
-        first = results[0] if results else None
-        if kind == "music":
-            # The player UI is built from the track, not the upload: proper
-            # title and artist, real artwork, and a preview that always plays.
-            name = (f"{track['title']} by {track['artist']}" if track and track.get("artist")
-                    else (track["title"] if track else req.get("query")))
-            links = {"spotify": "https://open.spotify.com/search/" + urllib.parse.quote(req.get("query") or ""),
-                     "apple": (track or {}).get("apple") or
-                              "https://music.apple.com/search?term=" + urllib.parse.quote(req.get("query") or ""),
-                     "ytmusic": "https://music.youtube.com/search?q=" + urllib.parse.quote(req.get("query") or "")}
-            return {"kind": "music", "ok": True, "query": req.get("query"),
-                    "results": results, "current": first, "track": track,
-                    "links": links, "say": f"Playing {name}."}
-        say = f"Here is {first['title']}" + (f" by {first['channel']}." if first["channel"] else ".")
-        return {"kind": kind, "ok": True, "query": req.get("query"),
-                "results": results, "current": first, "say": say}
-    if kind == "search":
-        q = req.get("query") or ""
-        url = "https://duckduckgo.com/?q=" + urllib.parse.quote_plus(q) + "&kae=d"
-        return {"kind": "site", "ok": True, "url": url, "embeddable": True,
-                "title": f"Search: {q}", "host": "duckduckgo.com",
-                "say": f"Searching for {q}."}
-    if kind == "site":
-        check = embed_check(req.get("url") or "")
-        if not check.get("ok"):
-            return {"kind": "site", "ok": False, "say": check.get("why")}
-        # Most sites refuse to be framed; those open in a new tab, which is
-        # what "open a website" means to most people anyway.
-        say = (f"Opening {check['host']}." if check["embeddable"] else
-               f"Opening {check['host']} in a new tab.")
-        return {"kind": "site", "ok": True, "url": check["url"],
-                "embeddable": check["embeddable"], "title": check["title"],
-                "host": check["host"], "say": say}
-    return {"kind": kind, "ok": False, "say": "I cannot show that."}
+def music_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+    """A song. The player card is built from the real track on iTunes (title,
+    artist, artwork, a preview that always plays), with YouTube uploads to
+    play it in full."""
+    q = req.get("query") or ""
+    track = itunes_lookup(q)
+    results = _song_videos(track, q) if track else youtube_search(q, limit=10)
+    results = ([r for r in results if not LABEL_CHANNEL.search(r.get("channel") or "")]
+               + [r for r in results if LABEL_CHANNEL.search(r.get("channel") or "")])
+    if not results and not (track and track.get("preview")):
+        return {"kind": "music", "ok": False, "say": f"I could not find {q} on YouTube just now."}
+
+    if track and track.get("artist"):
+        name = f"{track['title']} by {track['artist']}"
+    else:
+        name = track["title"] if track else q
+    quoted = urllib.parse.quote(q)
+    links = {"spotify": "https://open.spotify.com/search/" + quoted,
+             "apple": (track or {}).get("apple") or "https://music.apple.com/search?term=" + quoted,
+             "ytmusic": "https://music.youtube.com/search?q=" + quoted}
+    return {"kind": "music", "ok": True, "query": q, "results": results,
+            "current": results[0] if results else None, "track": track,
+            "links": links, "say": f"Playing {name}."}
+
+
+def search_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+    q = req.get("query") or ""
+    url = "https://duckduckgo.com/?q=" + urllib.parse.quote_plus(q) + "&kae=d"
+    return {"kind": "site", "ok": True, "url": url, "embeddable": True,
+            "title": f"Search: {q}", "host": "duckduckgo.com", "say": f"Searching for {q}."}
+
+
+def site_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+    """A website: shown in the panel if it allows that, otherwise opened in a
+    new tab (most sites refuse to be framed)."""
+    check = embed_check(req.get("url") or "")
+    if not check.get("ok"):
+        return {"kind": "site", "ok": False, "say": check.get("why")}
+    say = (f"Opening {check['host']}." if check["embeddable"]
+           else f"Opening {check['host']} in a new tab.")
+    return {"kind": "site", "ok": True, "url": check["url"], "embeddable": check["embeddable"],
+            "title": check["title"], "host": check["host"], "say": say}
+
+
+VIEWERS = {
+    "references": references_view,
+    "player": player_view,
+    "volume": volume_view,
+    "maps": maps_view,
+    "calendar": calendar_view,
+    "mail": draft_view,
+    "sms": draft_view,
+    "youtube": youtube_view,
+    "music": music_view,
+    "search": search_view,
+    "site": site_view,
+}
+
+
+def view_payload(req: Dict[str, Any], session_id: str = "") -> Dict[str, Any]:
+    """Turn a viewer request ("play X", "open Y", "add Z to my calendar")
+    into what the panel shows and what Aurora says."""
+    viewer = VIEWERS.get(req.get("kind"))
+    if viewer is None:
+        return {"kind": req.get("kind"), "ok": False, "say": "I cannot show that."}
+    return viewer(req, session_id)

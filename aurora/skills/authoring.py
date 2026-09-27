@@ -1,18 +1,8 @@
-"""Making documents: PDF, Word, Markdown — and editing PDFs that already exist.
+"""Quill's work: writing PDFs, Word files and Markdown, and editing PDFs.
 
-The counterpart to skills/documents.py, which *reads* uploads. This one
-writes them.
-
-Two things worth knowing before reading the code:
-
-**Nothing leaves the machine.** A generated file is written into a bounded
-local store and handed back as a URL the page can download. No cloud
-converter, no upload, no account.
-
-**Markdown is the interchange format.** The model writes ordinary markdown —
-headings, paragraphs, bullets, tables — and this module renders it. That way
-the same content becomes a PDF, a .docx or a .md without the model having to
-know anything about any of them.
+The model writes plain markdown and this module renders it, so the same
+content becomes a PDF, a .docx or a .md. Files go to a local store that
+clears itself, and are downloaded through /api/files. Nothing is uploaded.
 """
 
 from __future__ import annotations
@@ -39,9 +29,10 @@ _lock = threading.Lock()
 FORMATS = ("pdf", "docx", "md", "txt")
 
 
-def _store_dir() -> str:
+def new_file_path(title: str, ext: str) -> str:
+    """A fresh path in the file store: a random prefix, then a readable name."""
     os.makedirs(STORE, exist_ok=True)
-    return STORE
+    return os.path.join(STORE, f"{uuid.uuid4().hex[:8]}-{safe_filename(title, ext)}")
 
 
 def _sweep() -> None:
@@ -152,10 +143,8 @@ def parse_blocks(markdown: str) -> List[Tuple[str, Any]]:
     return blocks
 
 
-# What a core PDF font cannot draw, written the way a person would type it.
-# The fallback matters: encode(..., "replace") turns anything unlisted into a
-# literal "?", and "Water Cycle for 10?Year?Olds" is what that looks like on
-# a page somebody was about to print.
+# Characters the built-in PDF fonts cannot draw, swapped for plain ones
+# (otherwise "10‑Year‑Olds" prints as "10?Year?Olds").
 _SWAPS = {
     "\u2014": " - ", "\u2013": "-", "\u2011": "-", "\u2010": "-", "\u2012": "-",
     "\u2018": "'", "\u2019": "'", "\u201a": ",", "\u201c": '"', "\u201d": '"',
@@ -268,8 +257,7 @@ def to_pdf(title: str, markdown: str, *, subtitle: str = "") -> str:
                 pdf.ln(height)
             pdf.ln(3)
 
-    name = _filename(title, "pdf")
-    path = os.path.join(_store_dir(), f"{uuid.uuid4().hex[:8]}-{name}")
+    path = new_file_path(title, "pdf")
     pdf.output(path)
     return path
 
@@ -296,22 +284,20 @@ def to_docx(title: str, markdown: str) -> str:
                 cells = table.add_row().cells
                 for c in range(columns):
                     cells[c].text = row[c] if c < len(row) else ""
-    name = _filename(title, "docx")
-    path = os.path.join(_store_dir(), f"{uuid.uuid4().hex[:8]}-{name}")
+    path = new_file_path(title, "docx")
     doc.save(path)
     return path
 
 
 def to_text(title: str, markdown: str, kind: str = "md") -> str:
     body = f"# {title}\n\n{markdown}" if kind == "md" else f"{title}\n{'=' * len(title)}\n\n{markdown}"
-    name = _filename(title, kind)
-    path = os.path.join(_store_dir(), f"{uuid.uuid4().hex[:8]}-{name}")
+    path = new_file_path(title, kind)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(body)
     return path
 
 
-def _filename(title: str, ext: str) -> str:
+def safe_filename(title: str, ext: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", (title or "document").lower()).strip("-")[:48]
     return f"{slug or 'document'}.{ext}"
 
@@ -389,7 +375,7 @@ def edit_pdf(source: bytes, *, operation: str, pages: str = "",
 
     if not writer.pages:
         return {"error": "That would leave no pages."}
-    out = os.path.join(_store_dir(), f"{uuid.uuid4().hex[:8]}-{_filename(name, 'pdf')}")
+    out = new_file_path(name, "pdf")
     with open(out, "wb") as fh:
         writer.write(fh)
     made = keep(out, os.path.basename(out).split("-", 1)[-1], "pdf")

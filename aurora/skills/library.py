@@ -16,20 +16,15 @@ from aurora.memory import cosine, embed_texts, lexical_score, pack_vec, unpack_v
 # --------------------------------------------------------------------------- #
 # Document library
 #
-# A document attached to one turn is read once and then gone, which is not how
-# people use documents. You upload a lab report, a lease, a syllabus, a manual
-# — and then ask about it for weeks. The library keeps an uploaded file,
-# chunks it, embeds the chunks, and retrieves only the passages that bear on
-# the current question, cited back to the file and page they came from.
+# Kept documents: split into passages, embedded, and searched on every
+# question, with answers cited back to the file and page.
 # --------------------------------------------------------------------------- #
 
 CHUNK_CHARS = 900           # roughly a long paragraph: one idea per chunk
 CHUNK_OVERLAP = 140         # so a sentence spanning a boundary is not lost
 LIB_TOP_K = 4               # passages injected per question
-# Two thresholds, not one. Measured against a lab report: on-topic questions
-# scored 0.62-0.64 and "what should I cook for dinner" still scored 0.48 —
-# so a single low floor injects the report into unrelated turns. The gate
-# decides whether the question is about the documents at all; the floor then
+# Two thresholds. The gate decides if a question is about the documents at
+# all (measured: on-topic 0.62-0.64, "what should I cook" 0.48); the floor
 # decides how many passages come along.
 LIB_GATE = 0.56
 LIB_FLOOR = 0.46

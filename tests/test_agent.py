@@ -110,7 +110,10 @@ def test_a_planned_turn_carries_its_tool_results_into_the_answer(monkeypatch):
 
     seen = {}
     monkeypatch.setattr(agent, "should_plan", lambda turn: True)
-    monkeypatch.setattr(agent, "plan_turn", lambda turn, plan_, trace: plan_result)
+    def fake_steps(turn, plan_, trace):
+        return plan_result
+        yield                                   # a generator that returns at once
+    monkeypatch.setattr(agent, "plan_steps", fake_steps)
 
     def capture(rules, **kw):
         seen.update(kw)
@@ -141,10 +144,10 @@ def test_a_planned_turn_still_gets_reference_pictures(monkeypatch):
 
     monkeypatch.setattr(agent, "should_plan", lambda turn: True)
 
-    def fake_iter(turn, plan_, trace):
+    def fake_steps(turn, plan_, trace):
         return PlanResult()
         yield                                   # a generator that returns at once
-    monkeypatch.setattr(agent, "plan_turn_iter", fake_iter)
+    monkeypatch.setattr(agent, "plan_steps", fake_steps)
     monkeypatch.setattr(agent, "references_for",
                         lambda q: {"subject": "Hanuman", "images": [{"thumb": "x"}], "links": []})
     monkeypatch.setattr(agent, "candidate_models", lambda *a, **k: ["test:model"])
@@ -153,3 +156,35 @@ def test_a_planned_turn_still_gets_reference_pictures(monkeypatch):
     events = dict(agent.stream(agent.perceive({"text": "who is hanuman",
                                                "session_id": "t-refs"})))
     assert events["done"]["references"]["subject"] == "Hanuman"
+
+
+def test_when_the_planner_is_down_the_turn_still_searches(monkeypatch):
+    """A rate-limited planner must not cost the answer its sources: the turn
+    falls back to searching the library, as it did before planning existed."""
+    from aurora.planner import PlanResult
+
+    def failed_plan(turn, plan_, trace):
+        return PlanResult(stopped="error: RateLimitError")
+        yield
+    monkeypatch.setattr(agent, "should_plan", lambda turn: True)
+    monkeypatch.setattr(agent, "plan_steps", failed_plan)
+    monkeypatch.setattr(agent, "library_search", lambda text: [
+        {"title": "labs.pdf", "snippet": "Vitamin D 18 ng/mL", "via": "library"}])
+    monkeypatch.setattr(agent, "generate", lambda *a, **k: {
+        "text": "Your vitamin D is 18.", "model_used": "test:model", "latency_ms": 1,
+        "prompt_tokens": 1, "output_tokens": 1, "total_tokens": 2})
+
+    seen = {}
+
+    def capture(rules, **kw):
+        seen.update(kw)
+        return "system"
+    monkeypatch.setattr(agent, "build_system_instruction", capture)
+
+    out = agent.respond(agent.perceive({"text": "what does my blood report say about vitamin d",
+                                        "session_id": "t-planner-down"}))
+    assert out["sources"][0]["title"] == "labs.pdf"
+    retrieve = [s for s in out["trace"]["steps"] if s["phase"] == "retrieve"][0]
+    assert retrieve["searched"] == "library"
+    # ...and the answering model is told no tool ran, so it cannot claim one did.
+    assert seen["observations"][0]["result"]["ok"] is False

@@ -17,7 +17,7 @@ from aurora.experts import EXPERTS
 from aurora.learning import (
     ACTIVE_RULE_LIMIT,
     CONSOLIDATE_AFTER,
-    _norm,
+    normalise,
     consume_signals,
     fetch_rules,
     open_signals,
@@ -36,29 +36,17 @@ from aurora.router import expert_or_default
 #   * agent_rules  — HOW to behave  (style, format, tone)
 #   * memories     — WHAT is true about this person (facts, preferences)
 #
-# Memories carry embeddings so duplicates and contradictions are detected by
-# meaning rather than string matching, and so retrieval can pull only what is
-# relevant to the message at hand instead of pasting the whole book into every
-# prompt. Embedding runs on a different quota from generation, so this costs
-# nothing against the daily request budget.
+# Memories carry embeddings, so duplicates are found by meaning and only the
+# relevant ones go into a prompt.
 
-# Measured on this embedding model: contradictions score HIGHER than
-# paraphrases ("prefers metric"/"prefers imperial" = 0.924, but
-# "prefers metric"/"uses kg and cm" = 0.722). Cosine measures topical
-# relatedness, not entailment, so it cannot decide same-vs-opposite. It is used
-# only to retrieve candidates; a model adjudicates the relationship, batched in
-# the background so it costs one call for many pairs rather than one per write.
+# Similarity finds related memories but cannot tell "same" from "opposite":
+# "prefers metric" vs "prefers imperial" scores 0.92, vs "uses kg and cm" 0.72.
+# So it only picks candidates, and a model decides, in one background batch.
 MEM_RELATED = 0.66              # above this two memories are about the same thing
 MEM_UNRELATED = 0.60            # below this they are certainly independent
 MEM_INJECT = 6                  # how many memories may enter one prompt
-# A memory has to actually bear on the message. Without a floor, ranking
-# top-k always returns six facts however irrelevant they are: a sore-throat
-# consultation pulled in a lipid panel, a TSH result and an HbA1c, and the
-# model duly folded thyroid replacement into the plan.
-# Measured, not guessed. Gemini embeddings compress this corpus into a narrow
-# band: a cholesterol question scores 0.68-0.70 against the cholesterol facts,
-# while an unrelated fever question still scores 0.53-0.55 against them. 0.60
-# is where the two populations actually separate.
+# Only memories this relevant are recalled. Measured: a cholesterol question
+# scores 0.68-0.70 against cholesterol facts, a fever question 0.53-0.55.
 MEM_RELEVANT = 0.60
 MEM_KEEP_ALL_BELOW = 4         # a store this small is cheaper to inject whole
 MEM_FLOOR = 0.20
@@ -100,8 +88,8 @@ def cosine(a: Optional[List[float]], b: Optional[List[float]]) -> float:
 def lexical_score(query: str, text: str) -> float:
     """Instant fallback when no vector is available, so retrieval never blocks
     a reply on a network round trip."""
-    q = set(w for w in _norm(query).split() if len(w) > 2)
-    t = set(w for w in _norm(text).split() if len(w) > 2)
+    q = set(w for w in normalise(query).split() if len(w) > 2)
+    t = set(w for w in normalise(text).split() if len(w) > 2)
     if not q or not t:
         return 0.0
     return len(q & t) / math.sqrt(len(q) * len(t))
@@ -130,7 +118,7 @@ def remember(expert: str, kind: str, text: str, source: str = "auto") -> Optiona
 
     # Only a literal repeat can be resolved without judgement.
     for sim, r in near:
-        if _norm(r["text"]) == _norm(text):
+        if normalise(r["text"]) == normalise(text):
             db.memories.reinforce(r["id"])
             return int(r["id"])
 
@@ -209,18 +197,10 @@ SYNC_EMBED_ABOVE = 18      # store size at which relevance is worth ~0.5s
 
 
 def recall(expert: str, query: str, k: int = MEM_INJECT) -> List[Dict[str, Any]]:
-    """Choose what the model should already know for this message.
+    """The memories worth putting in the prompt for this message.
 
-    Tiered on purpose. Lexical overlap fails exactly when it matters — "what
-    should I eat" shares no words with "follows a vegetarian diet" — so it is
-    never the sole basis for a decision:
-
-      * small store  -> inject everything; filtering saves nothing and risks
-                        dropping the one fact that mattered. Zero latency.
-      * large store  -> rank semantically, embedding the query synchronously
-                        if no vector is cached, because at that size relevance
-                        is worth more than half a second.
-    """
+    A small store goes in whole. A larger one is ranked by meaning, not by
+    shared words: "what should I eat" shares none with "is vegetarian"."""
     rows = db.memories.live(expert, min_confidence=MEM_FLOOR)
     if not rows:
         return []
@@ -230,13 +210,10 @@ def recall(expert: str, query: str, k: int = MEM_INJECT) -> List[Dict[str, Any]]
     if len(rows) <= MEM_KEEP_ALL_BELOW:
         return list(rows)
 
-    qkey = _norm(query)[:200]
+    qkey = normalise(query)[:200]
     qvec = _query_vec_cache.get(qkey)
     if qvec is None:
-        # Embed whenever we are actually going to filter. The old threshold of
-        # 18 meant a store of 11 ranked lexically — and lexical overlap between
-        # "fever and sore throat" and "total cholesterol 226" is zero for every
-        # row, so top-k returned six arbitrary facts and the model used them.
+        # Rank by meaning: word overlap would make every fact look irrelevant.
         qvec = embed_texts([query])[0]
         if qvec and len(_query_vec_cache) < 400:
             _query_vec_cache[qkey] = qvec

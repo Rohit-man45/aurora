@@ -1,23 +1,13 @@
-"""Tools the model can call.
+"""Tools the model can call: a JSON schema the model sees, and a Python
+function it does not. This is the only place the model's choices turn into
+actions, and three rules keep that safe:
 
-This is the contract between the language model and everything this codebase
-can actually do. Each tool is a JSON schema the model sees and a Python
-function it does not: the model chooses the tool and the arguments, and this
-module is the only place those choices become side effects.
-
-Three rules hold here, and they are the difference between a tool loop that
-is safe to run and one that is not:
-
-1. **The schema is the whole interface.** The model never sees a session id,
-   an expert id or a database handle. Those are bound by the dispatcher from
-   trusted state, so a model cannot ask to read another session's data.
-2. **A tool never raises into the loop.** Every failure comes back as a
-   result the model can read and react to ("no documents matched"), because
-   an exception ends the turn while an observation lets it try something
-   else.
-3. **Nothing outward-facing happens here.** The tools read, search and
-   prepare; anything that leaves the machine (a message, a calendar entry)
-   is still confirmed by the person in the page.
+1. The schema is the whole interface. Session and expert ids come from the
+   server, never from the model, so it cannot reach another session's data.
+2. A tool never raises. A failure comes back as a result the model can read
+   ("no documents matched") and react to.
+3. Nothing leaves the machine from here. A message or calendar entry is only
+   prepared; the person confirms it on the page.
 """
 
 from __future__ import annotations
@@ -155,10 +145,8 @@ def _standing_advice(*, expert: str, session_id: str) -> Dict[str, Any]:
             "note": "What you have already committed this person to. Do not contradict it silently."}
 
 
-# A delegated consultation is a leaf: the specialist answers with its own
-# persona, protocol and model chain, but gets no tools of its own. One agent
-# calling another that calls another is where loops and latency live, and a
-# second opinion does not need to go shopping to be useful.
+# A consulted specialist answers with its own persona but no tools, so one
+# agent can never call another that calls another.
 CONSULT_FRAME_FOR_PEER = (
     " RIGHT NOW you are not in a consultation. A colleague — another specialist "
     "in the same practice — has sent you one question about someone they are "
@@ -387,14 +375,8 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
 
 # Which tools each agent carries.
 #
-# Not decoration: a mindfulness coach has no business reading through
-# somebody's medical documents, and a teacher has no standing advice to
-# withdraw. Giving every agent every tool would also be slower — nine
-# schemas in the prompt on every turn, most of them irrelevant.
-# Making things is everyone's: a teacher asked for a worksheet PDF, or a
-# health consult that ends in "can I have that as a document?", has to be
-# able to call Quill. Without this Kepler guessed at make_document's schema,
-# sent `content` instead of `markdown`, and the PDF was never written.
+# Each agent is offered only its own tools (a mindfulness coach has no reason
+# to read medical documents), plus the makers, which everyone may call.
 _MAKERS = ["make_document", "edit_document", "make_meme", "reshape_image"]
 _EVERY_AGENT = ["current_time", "show_in_page", "set_reminder", "list_reminders",
                 "recall_memory", "ask_specialist"] + _MAKERS

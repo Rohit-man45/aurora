@@ -1,49 +1,33 @@
 """The planning loop: the model decides which tools to call, and keeps going
 until it has what it needs.
 
-    ┌──────────────────────────────────────────────┐
-    │  model sees: the request + the tool schemas  │
-    │        ↓                                     │
-    │  asks for tool(s)  ──→  we run them          │
-    │        ↑                    ↓                │
-    │        └──── observations ──┘   (up to MAX_STEPS)
-    │        ↓                                     │
-    │  asks for nothing more → planning is done    │
-    └──────────────────────────────────────────────┘
+    request + tool schemas  →  model asks for tool(s)  →  we run them
+              ↑                                              │
+              └──────────── results go back in ──────────────┘
+    ...until the model asks for nothing more, or MAX_STEPS / MAX_SECONDS.
 
-This is the part where the *model* is the orchestrator rather than the code.
-"Play something relaxing and remind me to stretch in twenty minutes" is one
-sentence and two tools, in an order nobody hard-coded.
+"Play something relaxing and remind me to stretch" is one sentence and two
+tools, in an order no code decided.
 
-Three deliberate decisions:
-
-**The planner gathers; the expert speaks.** The loop stops as soon as the
-model wants no more tools — it never writes the final reply. The answer is
-still streamed afterwards by the specialist, with the observations in
-context, so the persona, the consultation protocol and the voice latency
-are all unchanged by planning.
-
-**It runs on a fast model, not the best one.** Choosing `search_documents`
-over `search_web` is an easy call; a 600ms model makes it as well as a 2s
-one, and the turn pays for the loop twice over if it picks wrong.
-
-**It is bounded and observable.** A step budget, a wall clock, and every
-call written to the trace. An agent that can loop is an agent that can loop
-for ever, and the honest answer to "what stops it?" should be a number.
+Three design decisions:
+  - The planner gathers, the expert speaks. The loop never writes the reply;
+    the expert answers afterwards with the tool results in its prompt.
+  - It runs on a fast model. Picking the right tool is an easy call.
+  - It is bounded: a step budget, a time limit, and every call traced.
 """
 
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from aurora import tools as toolbox
+from aurora.experts import EXPERTS
 from aurora.llm import CATALOG, split_ref
 from aurora.llm import client as llm_client
 
-# The budget. Four steps is enough for "find it, check it, act on it" and
-# short enough that a confused model cannot spend a spoken turn thinking.
+# Enough for "find it, check it, act on it"; too few to loop for long.
 MAX_STEPS = 4
 MAX_SECONDS = 12.0
 
@@ -92,16 +76,13 @@ class PlanResult:
     stopped: str = "done"          # done | budget | timeout | unavailable | error
 
     @property
-    def used_tools(self) -> bool:
-        return bool(self.calls)
+    def failed(self) -> bool:
+        """No planner model answered, so the turn falls back to plain search."""
+        return self.stopped == "unavailable" or self.stopped.startswith("error")
 
 
 def planner_models() -> List[str]:
-    """Tool-capable models, fastest first.
-
-    Not every free model can do this: the fastest one in the catalogue
-    answers a tools request with a 400, which is exactly the kind of thing
-    a capability flag exists for."""
+    """Models that can call tools (the catalogue's "tools" flag), fastest first."""
     refs = [ref for ref, spec in CATALOG.items()
             if spec.get("tools") and split_ref(ref)[0] != "gemini"]
     ready = []
@@ -129,101 +110,104 @@ def plan(text: str, *, expert: str, session_id: str,
             on_step(record)
 
 
+def _opening_messages(text: str, expert: str,
+                      history: Optional[List[Dict[str, str]]]) -> List[Dict[str, Any]]:
+    """The brief, the last few turns, and the request."""
+    who = EXPERTS.get(expert, EXPERTS["allrounder"])
+    brief = PLANNER_BRIEF.format(today=time.strftime("%A %d %B %Y, %H:%M"),
+                                 agent=who["name"], field=who["title"].lower())
+    return ([{"role": "system", "content": brief}]
+            + (history or [])[-4:]
+            + [{"role": "user", "content": text}])
+
+
+def _ask(models: List[str], messages: List[Dict[str, Any]], schemas: List[Dict[str, Any]]):
+    """One planning step: ask the first model in `models` that answers, and
+    return (model, message). A model that fails is dropped from the list so
+    later steps do not wait on it again. Raises if none answer."""
+    error: Exception = RuntimeError("no planner model")
+    while models:
+        ref = models[0]
+        provider, model_id = split_ref(ref)
+        try:
+            resp = llm_client(provider).chat.completions.create(
+                model=model_id, messages=messages, tools=schemas,
+                tool_choice="auto", temperature=0)
+            return ref, (resp.choices[0].message if resp.choices else None)
+        except Exception as exc:
+            error = exc
+            models.pop(0)
+    raise error
+
+
+def _call_tool(call: Any, expert: str, session_id: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Run one tool the model asked for. Returns (result, record for the trace)."""
+    name, arguments = call.function.name, call.function.arguments
+    began = time.perf_counter()
+    result = toolbox.dispatch(name, arguments, expert=expert, session_id=session_id)
+    record = {"stage": "done", "tool": name, "arguments": arguments[:200],
+              "ms": int((time.perf_counter() - began) * 1000),
+              "ok": "error" not in result and result.get("ok") is not False,
+              **toolbox.presentation(name, arguments)}
+    return result, record
+
+
 def plan_iter(text: str, *, expert: str, session_id: str,
               history: Optional[List[Dict[str, str]]] = None):
-    """The loop as a generator: yields one record per tool call as it lands,
-    and returns the PlanResult.
+    """The loop as a generator: yields a record as each tool call starts and
+    finishes, so the page can say what it is waiting on, and returns the
+    PlanResult.
 
-    A tool can take a second and a half. A person staring at a silent page
-    for that long assumes it is broken, so the page is told what is being
-    waited on — which it can only be if the loop reports as it goes.
-
-    Never raises: a planner that fails is a turn answered without tools,
-    which is the behaviour this project had before it existed."""
+    Never raises: if planning fails, the turn is simply answered without tools."""
     out = PlanResult()
-    chain = planner_models()
-    if not chain:
+    models = planner_models()
+    if not models:
         out.stopped = "unavailable"
         return out
 
-    today = time.strftime("%A %d %B %Y, %H:%M")
-    from aurora.experts import EXPERTS
-    who = EXPERTS.get(expert, EXPERTS["allrounder"])
-    messages: List[Dict[str, Any]] = [
-        {"role": "system", "content": PLANNER_BRIEF.format(
-            today=today, agent=who["name"], field=who["title"].lower())}]
-    messages += (history or [])[-4:]
-    messages.append({"role": "user", "content": text})
-
-    # Each agent is offered its own tools, not the whole cupboard.
-    schemas = toolbox.schemas(toolbox.tools_for(expert))
+    messages = _opening_messages(text, expert, history)
+    schemas = toolbox.schemas(toolbox.tools_for(expert))   # each agent gets its own tools
     started = time.perf_counter()
-    ref = chain[0]
-    out.model = ref
+    out.stopped = "budget"                                   # unless the loop ends sooner
 
     for step in range(MAX_STEPS):
         if time.perf_counter() - started > MAX_SECONDS:
             out.stopped = "timeout"
             break
         try:
-            provider, mid = split_ref(ref)
-            resp = llm_client(provider).chat.completions.create(
-                model=mid, messages=messages, tools=schemas,
-                tool_choice="auto", temperature=0)
+            out.model, message = _ask(models, messages, schemas)
         except Exception as exc:
-            # Try the next tool-capable model once, then give up quietly.
-            nxt = chain[chain.index(ref) + 1] if ref in chain[:-1] else None
-            if nxt:
-                ref, out.model = nxt, nxt
-                continue
             out.stopped = f"error: {type(exc).__name__}"
             break
-
-        message = resp.choices[0].message if resp.choices else None
         calls = list(getattr(message, "tool_calls", None) or [])
         if not calls:
-            out.stopped = "done"
+            out.stopped = "done"                # the model wants nothing more
             break
 
-        messages.append({
-            "role": "assistant", "content": message.content or "",
-            "tool_calls": [{"id": c.id, "type": "function",
-                            "function": {"name": c.function.name,
-                                         "arguments": c.function.arguments}} for c in calls]})
-
+        messages.append({"role": "assistant", "content": message.content or "",
+                         "tool_calls": [{"id": c.id, "type": "function",
+                                         "function": {"name": c.function.name,
+                                                      "arguments": c.function.arguments}}
+                                        for c in calls]})
         for call in calls:
-            name = call.function.name
-            shown = toolbox.presentation(name, call.function.arguments)
-            # Said BEFORE the call runs: "Calling Quill…" is only useful while
-            # Quill is still writing. A record that only arrives afterwards
-            # can tick, but it can never spin.
-            yield {"stage": "start", "tool": name, **shown}
-            began = time.perf_counter()
-            result = toolbox.dispatch(name, call.function.arguments,
-                                      expert=expert, session_id=session_id)
-            took = int((time.perf_counter() - began) * 1000)
-            _absorb(out, name, result)
-            record = {"stage": "done", "tool": name,
-                      "arguments": call.function.arguments[:200],
-                      "ms": took, "ok": "error" not in result and result.get("ok") is not False,
-                      **shown}
+            # Announced before it runs: "Calling Quill…" only helps while Quill is writing.
+            yield {"stage": "start", "tool": call.function.name,
+                   **toolbox.presentation(call.function.name, call.function.arguments)}
+            result, record = _call_tool(call, expert, session_id)
+            _absorb(out, call.function.name, result)
             out.calls.append(record)
             yield record
             messages.append({"role": "tool", "tool_call_id": call.id,
-                             "name": name, "content": toolbox.for_model(result)})
+                             "name": call.function.name, "content": toolbox.for_model(result)})
         out.steps = step + 1
-    else:
-        out.stopped = "budget"
 
     return out
 
 
 def _absorb(out: PlanResult, name: str, result: Dict[str, Any]) -> None:
-    """File a tool result where the rest of the turn will look for it.
-
-    Retrieved passages become sources so they are cited by the same
-    machinery as a guard-driven search; a view payload becomes something the
-    page plays; everything else is an observation the answer can use."""
+    """File a tool result where the rest of the turn looks for it: passages
+    become citable sources, a view is shown on the page, a file is offered
+    for download, and every result is an observation for the prompt."""
     tool = toolbox.TOOLS.get(name)
     kind = tool.produces if tool else "observation"
     if kind == "sources":
@@ -240,12 +224,8 @@ def _absorb(out: PlanResult, name: str, result: Dict[str, Any]) -> None:
 
 
 def observations_block(observations: List[Dict[str, Any]]) -> str:
-    """What the answering model is told about the tools that ran.
-
-    Framed as things that have *already happened*, because they have: a
-    reminder set here is in the database before the reply is written, and a
-    model that says "shall I set that for you?" about a reminder it already
-    set is worse than one that never had tools."""
+    """What the answering model is told about the tools that ran, framed as
+    done: "shall I set that reminder?" about one already set is a bad reply."""
     if not observations:
         return ""
     lines = []
@@ -259,9 +239,7 @@ def observations_block(observations: List[Dict[str, Any]]) -> str:
     made = [ob for ob in observations
             if ob["tool"] in MADE_BY_TOOL and ob["result"].get("ok")]
     if made:
-        # The file is the answer. A reply that re-types a whole PDF into the
-        # chat, then reads it aloud, turns a two-second deliverable into a
-        # two-minute monologue.
+        # The file is the answer: don't re-type it into the chat and read it aloud.
         text += ("\n\nA FILE WAS MADE THIS TURN and the page is already showing it with "
                  "a download button. Reply in ONE or TWO short sentences: what you made "
                  "and what it covers, in plain words. Do NOT reproduce its contents, do "

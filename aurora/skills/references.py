@@ -9,17 +9,14 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
-from aurora.skills.web import WEB_UA, _http
+from aurora.skills.web import WEB_UA, http_client
 
 
 # --------------------------------------------------------------------------- #
 # References — pictures and links beside an answer
 #
-# A paragraph about Hanuman is easier to take in next to a picture of Hanuman
-# and a link to read more. Everything here is keyless and open: Wikipedia for
-# the article, its hero image and related pages; Wikimedia Commons for
-# licensed photographs of the subject; Openverse as a further source of
-# Creative Commons images. Only the query leaves the machine.
+# Pictures and a link beside an answer about a thing, from keyless open
+# sources: Wikipedia, Wikimedia Commons and Openverse.
 # --------------------------------------------------------------------------- #
 
 REF_IMAGES = 6
@@ -31,7 +28,7 @@ def _ref_http() -> Any:
     import httpx
     return httpx.Client(headers={"User-Agent": WEB_UA}, timeout=REF_TIMEOUT,
                         follow_redirects=True)
-_last_topic: Dict[str, str] = {}      # session -> subject of the last references
+last_topic: Dict[str, str] = {}      # session -> subject of the last references
 
 
 def _wiki_summary(title: str) -> Dict[str, Any]:
@@ -100,7 +97,7 @@ def references_for(query: str, want_images: int = REF_IMAGES) -> Optional[Dict[s
         return hit[1]
 
     try:
-        with _http() as http:
+        with http_client() as http:
             r = http.get("https://en.wikipedia.org/w/rest.php/v1/search/page",
                          params={"q": subject, "limit": 4})
         pages = r.json().get("pages") or [] if r.status_code == 200 else []

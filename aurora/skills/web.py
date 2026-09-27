@@ -16,15 +16,8 @@ from typing import Any, Dict, List
 # --------------------------------------------------------------------------- #
 # Live grounding
 #
-# Everything a model knows is frozen at its training cut-off, which is the one
-# gap a companion cannot talk its way around: ask about today and it will
-# either refuse or invent. This layer gives Aurora real sources and makes her
-# cite them.
-#
-# It works with no API key at all — Wikipedia and DuckDuckGo's instant-answer
-# endpoint are both open, and any URL can be read directly. A Brave or Tavily
-# key (both have free tiers) is used in preference when present, because
-# general web search beats an encyclopedia for anything recent.
+# Live sources for questions about today, cited in the answer. Works with no
+# key (Wikipedia, DuckDuckGo); a Brave or Tavily key is used when present.
 # --------------------------------------------------------------------------- #
 
 # Wikipedia's API returns 403 to a User-Agent with no way to contact the
@@ -91,7 +84,7 @@ def wants_web(text: str) -> bool:
     return not PERSONAL_SYMPTOM.search(raw) or bool(WORLD_QUESTION.search(raw))
 
 
-def _http() -> Any:
+def http_client() -> Any:
     import httpx
 
     return httpx.Client(headers={"User-Agent": WEB_UA}, timeout=WEB_TIMEOUT,
@@ -121,7 +114,7 @@ def fetch_page(url: str, limit: int = WEB_SNIPPET) -> Dict[str, Any]:
     """Read one page. Used both to deepen a search hit and to answer 'what does
     this link say'."""
     try:
-        with _http() as http:
+        with http_client() as http:
             resp = http.get(url)
         if resp.status_code >= 400:
             return {"url": url, "ok": False, "error": f"HTTP {resp.status_code}"}
@@ -187,7 +180,7 @@ def _search_keyless(query: str, limit: int) -> List[Dict[str, str]]:
     well, which is most of what gets asked."""
     out: List[Dict[str, str]] = []
     try:
-        with _http() as http:
+        with http_client() as http:
             wiki = http.get("https://en.wikipedia.org/w/rest.php/v1/search/page",
                             params={"q": query, "limit": min(3, limit)})
             titles = [p.get("title") for p in (wiki.json().get("pages") or [])
@@ -211,7 +204,7 @@ def _search_keyless(query: str, limit: int) -> List[Dict[str, str]]:
         pass
     if len(out) < limit:
         try:
-            with _http() as http:
+            with http_client() as http:
                 resp = http.get("https://api.duckduckgo.com/",
                                 params={"q": query, "format": "json", "no_html": 1})
             data = resp.json()

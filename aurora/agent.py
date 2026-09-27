@@ -1,26 +1,15 @@
-"""The agent loop.
+"""The agent loop. Every turn goes through the same steps:
 
-Everything else in this package is a capability. This is the thing that
-decides what to do with them, and it is the same five phases every turn:
+    1 perceive   what came in: text, a camera frame, a document
+    2 shortcut   reminders and "play X" answered without a model
+    3 route      which expert answers, and with which model
+    4 retrieve   rules, memories, then the planner's tools (or library/web search)
+    5 compose    the system instruction and the messages
+    6 act        call the model, streaming or all at once
+    7 learn      log the turn, read feedback, mine memories and advice
 
-    perceive   what came in: text, a camera frame, a document
-    route      which specialist answers, and which model it gets
-    retrieve   memory, the person's documents, the live web, references
-    act        call the model (or answer without one), streaming or buffered
-    learn      log the turn, mine memories, record what was committed to
-
-Two things are worth saying out loud about this design.
-
-**Not every turn needs a model.** `shortcut()` runs first, and a reminder or
-a "play X" is answered deterministically — a regex and a lookup, no tokens
-spent, no chance of a hallucinated date. An agent that reaches for the model
-on every turn is slower, more expensive and less reliable than one that
-knows when not to.
-
-**Every turn is explained.** `Trace` records each phase with its timing and
-its decision, and the trace travels in the response and is kept in a small
-ring buffer (see /api/trace). It is how you debug a system whose behaviour
-is not a pure function of its code.
+Each step writes to a Trace, which comes back with the reply and is kept for
+/api/trace, so any answer can be explained afterwards.
 """
 
 from __future__ import annotations
@@ -45,12 +34,12 @@ from aurora.llm import (bump_quota, candidate_models, friendly_error,
                         generate, is_retryable, pretty_model, quota_snapshot,
                         resolve_model, stream_model)
 from aurora.memory import extract_memories, maybe_consolidate, recall, touch_memories
-from aurora.planner import plan, plan_iter
+from aurora.planner import plan_iter
 from aurora.prompt import build_system_instruction
 from aurora.router import consult_depth, expert_or_default, route_expert
 from aurora.skills.library import library_search, ordered_sources
 from aurora.skills.media import resolve_view, view_payload
-from aurora.skills.references import (_last_topic, reference_subject,
+from aurora.skills.references import (last_topic, reference_subject,
                                       references_for, wants_references)
 from aurora.skills.reminders import parse_reminder, reminder_add, say_when
 from aurora.skills.standing import (mine_standing_async, reexamine_standing,
@@ -127,12 +116,7 @@ class Context:
 
 @dataclass
 class Trace:
-    """What the agent decided, phase by phase.
-
-    Cheap on purpose: a list of small dicts, a few microseconds per step. It
-    is the difference between "the agent said something odd" and "the router
-    scored health 2.1 against mindful 1.8, recalled three memories, searched
-    nothing, and fell back to the second model after a 429"."""
+    """What the agent decided at each step, with timings."""
     session_id: str = ""
     started: float = field(default_factory=time.perf_counter)
     steps: List[Dict[str, Any]] = field(default_factory=list)
@@ -150,8 +134,7 @@ class Trace:
                 "steps": self.steps}
 
 
-# The last few turns, for /api/trace. Bounded, in memory, never written to
-# disk: a debugging aid, not a record.
+# The last 40 traces, for /api/trace. In memory only.
 _traces: Deque[Dict[str, Any]] = deque(maxlen=40)
 _trace_lock = threading.Lock()
 
@@ -188,9 +171,7 @@ def perceive(body: Dict[str, Any], *, document: Optional[Dict[str, Any]] = None,
         model_req=_str("model"),
         auto_route=str(auto).lower() not in ("false", "0", "no"),
     )
-    # A picture that arrives is what "make a meme of this" will mean on the
-    # next turn — or on this one. Remembered here so the tools never need
-    # the image passed through the model.
+    # Kept, so "make a meme of this" has a picture to work on.
     if turn.image_b64:
         try:
             remember_image(turn.session_id, decode_image(str(turn.image_b64)))
@@ -203,23 +184,15 @@ def perceive(body: Dict[str, Any], *, document: Optional[Dict[str, Any]] = None,
 # 2. Shortcuts — the turns that need no model at all
 # --------------------------------------------------------------------------- #
 
-# Two requests in one sentence. The pattern matchers take the whole string,
-# so "play beautiful now and remind me to stretch" used to search YouTube for
-# all nine words. One intent is a shortcut; two is a plan.
+# Two requests in one sentence ("play X and remind me to Y") go to the planner.
 _COMPOUND = re.compile(
     r"\b(?:and|then|also|after that|plus)\b[ ,]*(?:can you |could you |please )?"
     r"\b(remind|set|add|schedule|play|put on|open|show|search|look up|find|tell)\b", re.I)
 
 
 def shortcut(turn: Turn, trace: Trace) -> Optional[Dict[str, Any]]:
-    """A reminder or a viewer action, answered deterministically.
-
-    Both are patterns, not predictions: "tonight at 9" has exactly one right
-    answer and "play X" is a lookup. Running them before the model keeps them
-    instant, free and impossible to hallucinate.
-
-    A sentence carrying two requests is not one of these: it goes to the
-    planner, which can do both in the order it decides."""
+    """A reminder or a viewer action ("play X"), answered with a pattern and
+    a lookup instead of a model: instant, free, and no invented dates."""
     if not turn.text or turn.has_image or turn.document is not None:
         return None
     if should_plan(turn) and _COMPOUND.search(turn.text):
@@ -254,20 +227,23 @@ def _log(turn: Turn, expert: str, reply: str) -> None:
     db.sessions.log_turn(turn.session_id, "model", reply, False, expert=expert)
 
 
+def expert_card(eid: str) -> Dict[str, Any]:
+    """Who is answering, as the page shows it."""
+    ex = EXPERTS[eid]
+    return {"expert": eid, "expert_name": ex["name"], "expert_title": ex["title"],
+            "palette": ex["palette"], "accent": ex["accent"]}
+
+
 def _skill_reply(turn: Turn, eid: str, line: str, trace: Trace,
                  **extra: Any) -> Dict[str, Any]:
-    """The payload shape a skill answer shares with a model answer, so the
-    client renders both the same way."""
+    """A shortcut's answer, in the same shape as a model's."""
     remember_trace(trace)
     return {
         "reply": line, "session_id": turn.session_id, "model": "local",
         "model_label": "Reminder" if "reminder" in extra else "Viewer",
         "latency_ms": 0, "prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0,
         "rules_applied_count": 0, "grounded": False,
-        "expert": eid, "expert_name": EXPERTS[eid]["name"],
-        "expert_title": EXPERTS[eid]["title"],
-        "palette": EXPERTS[eid]["palette"], "accent": EXPERTS[eid]["accent"],
-        "handoff": None, "signal": None, "sources": [], "memories_used": [],
+        **expert_card(eid), "handoff": None, "signal": None, "sources": [], "memories_used": [],
         "withdrawn": [], "trace": trace.as_dict(),
         "quota": quota_snapshot(resolve_model(None, expert=eid)),
         **extra,
@@ -279,10 +255,8 @@ def _skill_reply(turn: Turn, eid: str, line: str, trace: Trace,
 # --------------------------------------------------------------------------- #
 
 def route(turn: Turn, trace: Trace) -> Plan:
-    """Pick the specialist and the model.
-
-    A document or a camera frame stays with whoever the person chose — an
-    upload should never yank them to another expert mid-consultation."""
+    """Pick the expert and the model. A turn with a picture or a document
+    stays with the expert the person chose."""
     came_from = expert_or_default(turn.expert_req)
     pinned = turn.grounded or not turn.auto_route
     if pinned:
@@ -301,7 +275,7 @@ def route(turn: Turn, trace: Trace) -> Plan:
 
 
 # --------------------------------------------------------------------------- #
-# 4. Retrieve — by plan, or by guard
+# 4. Retrieve — by the planner, or by the guards
 # --------------------------------------------------------------------------- #
 
 # The planner is the default. It is skipped only where it cannot help and
@@ -310,28 +284,65 @@ PLANNER = os.getenv("AURORA_PLANNER", "1").strip().lower() not in ("0", "false",
 _CHATTY = re.compile(r"^(hi|hey|hello|yes|no|yeah|nope|ok|okay|thanks|thank you|"
                      r"sure|got it|cool|nice|bye|goodbye|good morning|good night)[.!]?$", re.I)
 
-
-# "Make a meme of this" arrives WITH the picture. Without this, any turn
-# carrying an image went straight to the vision model, which can describe a
-# cat beautifully and cannot put a caption on one.
+# "Make a meme of this" arrives WITH the picture, and it is a job for a tool,
+# not for the vision model that would otherwise answer an image turn.
 _MAKE = re.compile(
     r"\b(meme|caption|gif|sticker|crop|resize|avatar|profile pic(?:ture)?|wallpaper|"
     r"thumbnail|banner|pdf|document|report|write (?:it |this )?up|export)\b", re.I)
+
+# How much of an attached document the planner sees.
+PLAN_DOC_CHARS = 8000
+
+# Slow lookups (reference pictures) run here, beside the reply.
+_background = cf.ThreadPoolExecutor(max_workers=4, thread_name_prefix="aurora-bg")
 
 
 def should_plan(turn: Turn) -> bool:
     """Whether to let the model choose tools for this turn.
 
-    Not a cleverness gate — a latency one. A plain image question is answered
-    by a vision model that has the picture, and "thanks" needs no plan;
-    paying ~600ms to be told that is the one case where a planner is pure
-    cost. But an image that comes with "make a meme" is a job for Iris, and
-    a document that comes with "turn this into a PDF" is one for Quill."""
+    Skipped for "thanks" and for a plain question about a picture, where a
+    plan would only add latency. A picture or document that comes with
+    "make a meme" or "turn this into a PDF" is planned."""
     if not PLANNER or not turn.text:
         return False
     if turn.has_image or turn.document is not None:
         return bool(_MAKE.search(turn.text))
     return not _CHATTY.match(turn.text.strip())
+
+
+def _plan_request(turn: Turn) -> str:
+    """The words, plus the start of any attached document: "summarise this"
+    means nothing to a model that has not seen "this"."""
+    body = ((turn.document or {}).get("text") or "").strip()
+    if not body:
+        return turn.text
+    more = "" if len(body) <= PLAN_DOC_CHARS else f"\n[… {len(body) - PLAN_DOC_CHARS} more characters]"
+    return (f"{turn.text}\n\n--- ATTACHED: {turn.doc_name} ---\n"
+            f"{body[:PLAN_DOC_CHARS]}{more}\n--- END ---")
+
+
+def _plan_history(turn: Turn) -> List[Dict[str, str]]:
+    return [{"role": "user" if r["role"] == "user" else "assistant",
+             "content": (r["content"] or "")[:400]}
+            for r in db.sessions.history(turn.session_id, 4)]
+
+
+def plan_steps(turn: Turn, plan_: Plan, trace: Trace):
+    """Let the model plan the turn and call its tools.
+
+    A generator: yields a ("tool", record) event as each call starts and
+    finishes, so the page can say "Calling Quill…", and returns the
+    PlanResult. (A for-loop would drop that return value, hence next().)"""
+    steps = plan_iter(_plan_request(turn), expert=plan_.expert,
+                      session_id=turn.session_id, history=_plan_history(turn))
+    while True:
+        try:
+            record = next(steps)
+        except StopIteration as stop:
+            return stop.value
+        if record.get("stage") == "done":
+            trace.step("tool", **{k: v for k, v in record.items() if k != "stage"})
+        yield "tool", record
 
 
 def _absorb_plan(ctx: Context, got: Any) -> None:
@@ -349,100 +360,53 @@ def _absorb_plan(ctx: Context, got: Any) -> None:
 
 
 def _done_future(value: Any) -> cf.Future:
-    """A Future that is already finished, so a planned lookup and a
-    background one are read the same way downstream."""
+    """A Future that is already finished, so references the planner fetched
+    and references fetched in the background are read the same way."""
     fut: cf.Future = cf.Future()
     fut.set_result(value)
     return fut
 
 
-# How much of an attached document the planner sees. Enough to write a
-# summary or a report from; not so much that a 200-page PDF crowds out the
-# instruction it came with.
-PLAN_DOC_CHARS = 8000
+def retrieve_steps(turn: Turn, plan: Plan, trace: Trace, *, with_references: bool):
+    """Gather what the answer needs: rules, memories, then either the
+    planner's tool results or the guards' library and web search.
 
-
-def _plan_request(turn: Turn) -> str:
-    """What the planning model is asked. An attached document travels with
-    the words, because "turn this into a one-page summary" is unanswerable
-    by a model that has only been shown the word "this"."""
-    doc = turn.document or {}
-    body = (doc.get("text") or "").strip()
-    if not body:
-        return turn.text
-    cut = body[:PLAN_DOC_CHARS]
-    more = "" if len(body) <= PLAN_DOC_CHARS else f"\n[… {len(body) - PLAN_DOC_CHARS} more characters]"
-    return (f"{turn.text}\n\n--- ATTACHED: {turn.doc_name} ---\n{cut}{more}\n"
-            f"--- END ---")
-
-
-def plan_turn(turn: Turn, plan_: Plan, trace: Trace):
-    """Run the planning loop to completion, tracing each call."""
-    return plan(_plan_request(turn), expert=plan_.expert, session_id=turn.session_id,
-                history=_plan_history(turn),
-                on_step=lambda rec: trace.step("tool", **rec))
-
-
-def plan_turn_iter(turn: Turn, plan_: Plan, trace: Trace):
-    """The same loop as a generator: yields each tool call as it lands so the
-    page can say what is being waited on, and returns the PlanResult."""
-    steps = plan_iter(_plan_request(turn), expert=plan_.expert, session_id=turn.session_id,
-                      history=_plan_history(turn))
-    while True:
-        try:
-            record = next(steps)
-        except StopIteration as stop:
-            return stop.value
-        if record.get("stage") == "done":
-            trace.step("tool", **{k: v for k, v in record.items() if k != "stage"})
-        yield record
-
-
-def _plan_history(turn: Turn) -> List[Dict[str, str]]:
-    return [{"role": "user" if r["role"] == "user" else "assistant",
-             "content": (r["content"] or "")[:400]}
-            for r in db.sessions.history(turn.session_id, 4)]
-
-
-# --------------------------------------------------------------------------- #
-# 5. Retrieve
-# --------------------------------------------------------------------------- #
-
-def retrieve(turn: Turn, plan: Plan, trace: Trace, *, with_references: bool) -> Context:
-    """Gather context before generating: rules, memory, documents, the web.
-
-    Order matters. The person's own library is searched before the web,
-    because "what do my results say" means the file they uploaded. The web
-    is only searched when the question actually needs today."""
+    A generator, so the streaming path can show each tool call as it runs;
+    returns the Context. The person's own library is searched before the
+    web: "what do my results say" means the file they uploaded."""
     ctx = Context(rules=fetch_rules(plan.expert, active_only=True))
-    # Memory is recalled every turn either way: it is local, fast, and the
-    # question of "what do I know about this person" is not one the model
-    # should have to think to ask.
     ctx.memories = recall(plan.expert, turn.text) if turn.text else []
 
+    planned = None
     if should_plan(turn):
-        # The model decides what this turn needs, calls the tools itself, and
-        # the results land in the same fields the guards would have filled.
-        _absorb_plan(ctx, plan_turn(turn, plan, trace))
+        planned = yield from plan_steps(turn, plan, trace)
+        _absorb_plan(ctx, planned)
+    if planned is not None and not planned.failed:
         searched = "planner"
     else:
+        if planned is not None:
+            # Say so, or the model may claim to have made the meme it was asked for.
+            ctx.observations = [{"tool": "tools", "result": {
+                "ok": False, "error": "No tool could run this turn, so nothing was made, "
+                                      "set or looked up. If asked to make or do something, "
+                                      "say it could not be done just now."}}]
+        # No plan, or the planner is down: search the library, then the web.
         ctx.sources = library_search(turn.text) if turn.text else []
         searched = "library" if ctx.sources else None
         if turn.text and not ctx.sources and wants_web(turn.text):
             ctx.sources = gather_sources(turn.text)
             searched = "web"
 
-    # Advice already given is re-checked against what was just said, before
-    # anything else is answered: nobody should keep following a dose that
-    # today's news has made unsafe.
-    ctx.withdrawn = (reexamine_standing(turn.text, plan.expert)
-                     if (turn.text and wants_reexamine(turn.text)) else [])
+    # Advice already given is re-checked against what was just said: nobody
+    # should keep following a dose that today's news has made unsafe.
+    if turn.text and wants_reexamine(turn.text):
+        ctx.withdrawn = reexamine_standing(turn.text, plan.expert)
 
-    # Pictures and links for a question ABOUT a thing, fetched alongside the
-    # reply so the first word is never delayed by an image host.
+    # Pictures for a question about a thing load beside the reply, so they
+    # never delay its first word.
     if (with_references and ctx.references is None and turn.text
             and not turn.has_image and wants_references(turn.text)):
-        ctx.references = cf.ThreadPoolExecutor(max_workers=1).submit(
+        ctx.references = _background.submit(
             references_for, reference_subject(turn.text) or turn.text)
 
     touch_memories([m["id"] for m in ctx.memories])
@@ -453,8 +417,18 @@ def retrieve(turn: Turn, plan: Plan, trace: Trace, *, with_references: bool) -> 
     return ctx
 
 
+def retrieve(turn: Turn, plan: Plan, trace: Trace, *, with_references: bool) -> Context:
+    """retrieve_steps, run to the end without watching the tool calls."""
+    steps = retrieve_steps(turn, plan, trace, with_references=with_references)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as stop:
+            return stop.value
+
+
 # --------------------------------------------------------------------------- #
-# 6. Compose — the context-engineering step
+# 5. Compose — the context-engineering step
 # --------------------------------------------------------------------------- #
 
 def compose(turn: Turn, plan: Plan, ctx: Context, trace: Trace) -> Tuple[str, List[Any], float]:
@@ -492,18 +466,77 @@ def compose(turn: Turn, plan: Plan, ctx: Context, trace: Trace) -> Tuple[str, Li
 
 
 # --------------------------------------------------------------------------- #
-# 7. Learn
+# 6. Act — stream the reply, failing over between models
 # --------------------------------------------------------------------------- #
 
+class ModelFailed(Exception):
+    """No model could finish the reply."""
 
+    def __init__(self, detail: str, attempts: List[str]):
+        super().__init__(detail)
+        self.detail = detail
+        self.attempts = attempts
+
+
+def stream_reply(chain: List[str], messages: List[Any], system: str, temperature: float):
+    """Stream the reply from the first model in `chain` that answers.
+
+    A generator: yields ("delta", {"t": text}) events and returns
+    {"model", "text", "usage", "attempts"}. A model that fails before writing
+    anything is swapped for the next one, invisibly; one that fails halfway
+    cannot be, without repeating itself, so that raises ModelFailed."""
+    attempts: List[str] = []
+    error = "Every model is busy right now — try again in a moment."
+    for model in chain:
+        attempts.append(model)
+        pieces: List[str] = []
+        usage = {"prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        try:
+            for piece, used in stream_model(model, messages, system=system,
+                                            temperature=temperature):
+                if piece:
+                    pieces.append(piece)
+                    yield "delta", {"t": piece}
+                if used and used["total_tokens"]:
+                    usage = used
+        except Exception as exc:                      # network dependent
+            error = friendly_error(exc, model)
+            if pieces or not is_retryable(exc):
+                raise ModelFailed(error, attempts)
+            continue
+        if pieces:
+            return {"model": model, "text": "".join(pieces), "usage": usage,
+                    "attempts": attempts}
+    raise ModelFailed(error, attempts)
+
+
+def references_now(ctx: Context, session_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[cf.Future]]:
+    """Reference pictures, if they are ready within 1.5s. If not, the
+    still-running lookup is returned to be sent after the reply."""
+    if ctx.references is None:
+        return None, None
+    try:
+        found = ctx.references.result(timeout=1.5)
+    except cf.TimeoutError:
+        return None, ctx.references
+    except Exception:
+        return None, None
+    if found:
+        last_topic[session_id] = found["subject"]
+    return found, None
+
+
+# --------------------------------------------------------------------------- #
+# 7. Learn
+# --------------------------------------------------------------------------- #
 
 _mined_at: Dict[str, int] = {}
 MINE_EVERY = 2          # exchanges between extraction passes
 
 
 def mine_memories_async(session_id: str, expert: str) -> None:
-    """Look for durable facts once a turn has completed. Fires at most once per
-    few turns so extraction never dominates the request budget."""
+    """Look for lasting facts about the person, in the background, at most
+    every few turns."""
     def run():
         try:
             rows = db.sessions.history(session_id, 8)
@@ -521,8 +554,8 @@ def mine_memories_async(session_id: str, expert: str) -> None:
 
 def learn_from_turn(session_id: str, expert: str, text: str,
                     rule_ids: List[int]) -> Optional[str]:
-    """Read the user's reaction to the previous answer, adjust the rules that
-    were active for it, and bank the evidence. Runs on every turn, costs nothing."""
+    """Read this message as feedback on the previous answer ("that's wrong",
+    "thanks"), and adjust the rules that were active for it."""
     prev = db.sessions.history(session_id, 4)
     prev_user = next((r["content"] for r in reversed(prev) if r["role"] == "user"), "")
     prev_ai = next((r["content"] for r in reversed(prev) if r["role"] == "model"), "")
@@ -551,9 +584,9 @@ def learn(turn: Turn, plan: Plan, ctx: Context, reply: str, trace: Trace,
     the exchange it is mining."""
     db.sessions.ensure(turn.session_id, turn.label)
     db.sessions.log_turn(turn.session_id, "user", turn.label, turn.has_image,
-             file_name=turn.doc_name,
-             file_kind=turn.document["kind"] if turn.document else None,
-             expert=plan.expert)
+                         file_name=turn.doc_name,
+                         file_kind=turn.document["kind"] if turn.document else None,
+                         expert=plan.expert)
     db.sessions.log_turn(turn.session_id, "model", reply, False, expert=plan.expert)
     mine_memories_async(turn.session_id, plan.expert)
     mine_standing_async(turn.session_id, plan.expert)
@@ -564,14 +597,54 @@ def learn(turn: Turn, plan: Plan, ctx: Context, reply: str, trace: Trace,
 # The two ways to run a turn
 # --------------------------------------------------------------------------- #
 
-def _sources_payload(sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return [{"n": i, "title": s.get("title"), "url": s.get("url"), "via": s.get("via")}
-            for i, s in enumerate(ordered_sources(sources), 1)]
+def start_event(session_id: str, expert: str, model: str, model_label: str,
+                handoff: Optional[str]) -> Dict[str, Any]:
+    """The first streamed event: who is answering, so the page can show it."""
+    return {"session_id": session_id, "model": model, "model_label": model_label,
+            **expert_card(expert), "handoff": handoff}
+
+
+def answer_payload(turn: Turn, plan: Plan, ctx: Context, trace: Trace, *,
+                   reply: str, model: str, usage: Dict[str, Any], latency_ms: int,
+                   signal: Optional[str], quota: Dict[str, Any],
+                   references: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Everything the page gets with a finished reply, on either path."""
+    doc = turn.document
+    return {
+        "reply": reply,
+        "session_id": turn.session_id,
+        "model": model,
+        "model_label": pretty_model(model),
+        "latency_ms": latency_ms,
+        "prompt_tokens": usage["prompt_tokens"],
+        "output_tokens": usage["output_tokens"],
+        "total_tokens": usage["total_tokens"],
+        "grounded": turn.grounded,
+        "expert": plan.expert,
+        "expert_name": EXPERTS[plan.expert]["name"],
+        "handoff": plan.handoff,
+        "signal": signal,
+        "rules_applied_count": len(ctx.rules),
+        "rules_active": [r["rule_text"] for r in ctx.rules],
+        "memories_used": [m["text"] for m in ctx.memories],
+        "withdrawn": ctx.withdrawn,
+        "references": references,
+        "sources": [{"n": i, "title": s.get("title"), "url": s.get("url"), "via": s.get("via")}
+                    for i, s in enumerate(ordered_sources(ctx.sources), 1)],
+        "view": ctx.view,
+        "files": ctx.files or None,
+        "reminder": ctx.reminder,
+        "planned": ctx.planned,
+        "document": ({"name": turn.doc_name, "kind": doc["kind"], "pages": doc["pages"],
+                      "chars": doc["chars"], "summary": doc["summary"]} if doc else None),
+        "trace": trace.as_dict(),
+        "quota": quota,
+    }
 
 
 def respond(turn: Turn) -> Dict[str, Any]:
-    """The buffered path (/api/chat): used for document uploads, and by any
-    client that would rather have the whole reply at once."""
+    """The whole reply at once (/api/chat). Used for uploads and by the
+    image studio."""
     trace = Trace(session_id=turn.session_id)
     trace.step("perceive", chars=len(turn.text), image=turn.has_image,
                document=turn.document["kind"] if turn.document else None)
@@ -582,235 +655,94 @@ def respond(turn: Turn) -> Dict[str, Any]:
 
     plan = route(turn, trace)
     ctx = retrieve(turn, plan, trace, with_references=False)
-    system_instruction, contents, temperature = compose(turn, plan, ctx, trace)
+    system, messages, temperature = compose(turn, plan, ctx, trace)
 
-    result = generate(contents, plan.model, system=system_instruction,
-                      temperature=temperature, expert=plan.expert,
-                      need_vision=turn.has_image,
+    result = generate(messages, plan.model, system=system, temperature=temperature,
+                      expert=plan.expert, need_vision=turn.has_image,
                       native_doc=bool(turn.document and turn.document["inline"]))
-    used = result.get("model_used", plan.model)
-    trace.step("act", model=used, fell_back=used != plan.model,
+    model = result.get("model_used", plan.model)
+    trace.step("act", model=model, fell_back=model != plan.model,
                latency_ms=result["latency_ms"], tokens=result["total_tokens"])
 
     signal = learn_from_turn(turn.session_id, plan.expert, turn.text,
                              [r["id"] for r in ctx.rules])
     reply = spoken_text(result["text"])
     learn(turn, plan, ctx, reply, trace, signal=signal)
-    quota = bump_quota(used, result["total_tokens"])
+    quota = bump_quota(model, result["total_tokens"])
     remember_trace(trace)
 
-    return {
-        "reply": ((standing_alert(ctx.withdrawn) + "\n\n") if ctx.withdrawn else "") + reply,
-        "rules_applied_count": len(ctx.rules),
-        "session_id": turn.session_id,
-        "model": used,
-        "model_label": pretty_model(used),
-        "latency_ms": result["latency_ms"],
-        "prompt_tokens": result["prompt_tokens"],
-        "output_tokens": result["output_tokens"],
-        "total_tokens": result["total_tokens"],
-        "grounded": turn.grounded,
-        "expert": plan.expert,
-        "expert_name": EXPERTS[plan.expert]["name"],
-        "handoff": plan.handoff,
-        "signal": signal,
-        "rules_active": [r["rule_text"] for r in ctx.rules],
-        "memories_used": [m["text"] for m in ctx.memories],
-        "withdrawn": ctx.withdrawn,
-        "sources": _sources_payload(ctx.sources),
-        "view": ctx.view,
-        "files": ctx.files or None,
-        "reminder": ctx.reminder,
-        "planned": ctx.planned,
-        "document": ({"name": turn.doc_name, "kind": turn.document["kind"],
-                      "pages": turn.document["pages"], "chars": turn.document["chars"],
-                      "summary": turn.document["summary"]} if turn.document else None),
-        "trace": trace.as_dict(),
-        "quota": quota,
-    }
+    alert = standing_alert(ctx.withdrawn)
+    return answer_payload(turn, plan, ctx, trace,
+                          reply=(alert + "\n\n" + reply) if alert else reply,
+                          model=model, usage=result, latency_ms=result["latency_ms"],
+                          signal=signal, quota=quota)
 
 
 def stream(turn: Turn) -> Iterator[Tuple[str, Dict[str, Any]]]:
-    """The streaming path (/api/chat/stream), as (event, payload) pairs.
+    """The reply as it is written (/api/chat/stream), as (event, payload)
+    pairs: start, tool..., delta..., done, and sometimes references.
 
-    Streaming exists for the voice, not the text: it lets the client start
-    synthesising the first sentence while the model is still writing the
-    rest, which hides the ~1-2s neural TTS round trip inside generation time
-    instead of adding to it."""
+    Streaming is for the voice: the page starts speaking the first sentence
+    while the model is still writing the rest."""
     trace = Trace(session_id=turn.session_id)
     trace.step("perceive", chars=len(turn.text), image=turn.has_image)
 
     done = shortcut(turn, trace)
     if done is not None:
-        eid = done["expert"]
-        yield "start", {"session_id": turn.session_id, "model": "local",
-                        "model_label": done["model_label"], "expert": eid,
-                        "expert_name": EXPERTS[eid]["name"],
-                        "expert_title": EXPERTS[eid]["title"],
-                        "palette": EXPERTS[eid]["palette"],
-                        "accent": EXPERTS[eid]["accent"], "handoff": None}
+        yield "start", start_event(turn.session_id, done["expert"], "local",
+                                   done["model_label"], handoff=None)
         yield "delta", {"t": done["reply"]}
         yield "done", done
         return
 
     plan = route(turn, trace)
+    # Sent before retrieval, so the page shows who is answering while tools run.
+    yield "start", start_event(turn.session_id, plan.expert, plan.model,
+                               pretty_model(plan.model), plan.handoff)
 
-    # Sent before anything is retrieved, so the page can raise the reply
-    # bubble and start its colour transition while tools are still running.
-    yield "start", {
-        "session_id": turn.session_id, "model": plan.model,
-        "model_label": pretty_model(plan.model),
-        "expert": plan.expert, "expert_name": EXPERTS[plan.expert]["name"],
-        "expert_title": EXPERTS[plan.expert]["title"],
-        "palette": EXPERTS[plan.expert]["palette"],
-        "accent": EXPERTS[plan.expert]["accent"],
-        "handoff": plan.handoff,
-    }
-
-    # Retrieval, reporting each tool call as it lands: "Consulting Forge…",
-    # "Writing the document…". Three silent seconds reads as a broken page.
-    ctx = Context(rules=fetch_rules(plan.expert, active_only=True))
-    if should_plan(turn):
-        ctx.memories = recall(plan.expert, turn.text) if turn.text else []
-        steps = plan_turn_iter(turn, plan, trace)
-        while True:
-            try:
-                record = next(steps)
-            except StopIteration as stop:
-                got = stop.value
-                break
-            yield "tool", record
-        _absorb_plan(ctx, got)
-        # Pictures beside an answer about a thing are presentation, not a
-        # decision: they keep their own guard rather than waiting for the
-        # planner to think of them. When planning took over retrieval,
-        # "who is hanuman" quietly stopped showing any.
-        if ctx.references is None and not turn.has_image and wants_references(turn.text):
-            ctx.references = cf.ThreadPoolExecutor(max_workers=1).submit(
-                references_for, reference_subject(turn.text) or turn.text)
-        ctx.withdrawn = (reexamine_standing(turn.text, plan.expert)
-                         if (turn.text and wants_reexamine(turn.text)) else [])
-        touch_memories([m["id"] for m in ctx.memories])
-        trace.step("retrieve", rules=len(ctx.rules), memories=len(ctx.memories),
-                   searched="planner", sources=len(ctx.sources),
-                   withdrawn=len(ctx.withdrawn),
-                   references=ctx.references is not None,
-                   tools=[c["tool"] for c in got.calls] or None)
-    else:
-        ctx = retrieve(turn, plan, trace, with_references=True)
-
-    system_instruction, contents, temperature = compose(turn, plan, ctx, trace)
-
+    ctx = yield from retrieve_steps(turn, plan, trace, with_references=True)
+    system, messages, temperature = compose(turn, plan, ctx, trace)
     signal = learn_from_turn(turn.session_id, plan.expert, turn.text,
                              [r["id"] for r in ctx.rules])
     mine_memories_async(turn.session_id, plan.expert)
 
-    started = time.perf_counter()
-    acc: List[str] = []
-    usage = {"prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-
-    # A withdrawal is emitted as real deltas so it renders and speaks like any
-    # other text — verbatim, never paraphrased by a model.
+    # Withdrawn advice goes first, word for word, never paraphrased by a model.
     alert = standing_alert(ctx.withdrawn)
+    alert = alert + "\n\n" if alert else ""
     if alert:
-        acc.append(alert + "\n\n")
-        yield "delta", {"t": alert + "\n\n"}
+        yield "delta", {"t": alert}
 
-    # Try the whole chain before conceding. A failure before any text has been
-    # emitted is invisible: we move to the next model and start again.
+    started = time.perf_counter()
     chain = candidate_models(plan.model, expert=plan.expert, need_vision=turn.has_image)
-    active, last_detail, produced = chain[0], None, False
-    attempts: List[str] = []
-
-    for candidate in chain:
-        active = candidate
-        attempts.append(candidate)
-        try:
-            for piece, u in stream_model(candidate, contents,
-                                         system=system_instruction,
-                                         temperature=temperature):
-                if piece:
-                    produced = True
-                    acc.append(piece)
-                    yield "delta", {"t": piece}
-                if u and u["total_tokens"]:
-                    usage = u
-            break
-        except Exception as exc:                      # network dependent
-            last_detail = friendly_error(exc, candidate)
-            if produced or not is_retryable(exc):
-                # Mid-reply we cannot restart without repeating text.
-                trace.step("act", model=candidate, failed=last_detail)
-                remember_trace(trace)
-                yield "error", {"detail": last_detail}
-                return
-            acc.clear()
-            continue
-
-    if not produced and not acc:
-        trace.step("act", failed=last_detail, attempts=attempts)
+    try:
+        answer = yield from stream_reply(chain, messages, system, temperature)
+    except ModelFailed as failed:
+        trace.step("act", failed=failed.detail, attempts=failed.attempts)
         remember_trace(trace)
-        yield "error", {"detail": last_detail or
-                        "Every model is busy right now — try again in a moment."}
+        yield "error", {"detail": failed.detail}
         return
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    trace.step("act", model=answer["model"], attempts=answer["attempts"],
+               fell_back=len(answer["attempts"]) > 1, latency_ms=latency_ms,
+               tokens=answer["usage"]["total_tokens"])
 
-    trace.step("act", model=active, attempts=attempts, fell_back=len(attempts) > 1,
-               latency_ms=int((time.perf_counter() - started) * 1000),
-               tokens=usage["total_tokens"])
-
-    # Every reply is spoken aloud, so markdown is stripped before it is shown,
-    # logged or synthesised — never relying on the model to comply.
-    reply = spoken_text("".join(acc)) or "I could not generate a response for that."
+    # Every reply is spoken, so markdown is stripped here rather than trusting
+    # the model to leave it out.
+    reply = spoken_text(alert + answer["text"]) or "I could not generate a response for that."
     learn(turn, plan, ctx, reply, trace, signal=signal)
-    quota = bump_quota(active, usage["total_tokens"])
-
-    references, late = None, None
-    if ctx.references is not None:
-        try:
-            references = ctx.references.result(timeout=1.5)
-        except cf.TimeoutError:
-            late = ctx.references              # deliver after 'done' instead
-        except Exception:
-            references = None
-        if references:
-            _last_topic[turn.session_id] = references["subject"]
-
+    quota = bump_quota(answer["model"], answer["usage"]["total_tokens"])
+    references, late = references_now(ctx, turn.session_id)
     remember_trace(trace)
-    yield "done", {
-        "reply": reply,
-        "rules_applied_count": len(ctx.rules),
-        "session_id": turn.session_id,
-        "model": active,
-        "model_label": pretty_model(active),
-        "latency_ms": int((time.perf_counter() - started) * 1000),
-        "prompt_tokens": usage["prompt_tokens"],
-        "output_tokens": usage["output_tokens"],
-        "total_tokens": usage["total_tokens"],
-        "grounded": turn.has_image,
-        "expert": plan.expert,
-        "expert_name": EXPERTS[plan.expert]["name"],
-        "handoff": plan.handoff,
-        "signal": signal,
-        "memories_used": [m["text"] for m in ctx.memories],
-        "withdrawn": ctx.withdrawn,
-        "references": references,
-        "sources": _sources_payload(ctx.sources),
-        "view": ctx.view,
-        "files": ctx.files or None,
-        "reminder": ctx.reminder,
-        "planned": ctx.planned,
-        "trace": trace.as_dict(),
-        "quota": quota,
-    }
+    yield "done", answer_payload(turn, plan, ctx, trace, reply=reply, model=answer["model"],
+                                 usage=answer["usage"], latency_ms=latency_ms,
+                                 signal=signal, quota=quota, references=references)
 
-    # Pictures still loading when the reply finished arrive as their own
-    # event; the page attaches them under the reply it already rendered.
-    # Nothing about the reply ever waited for an image host.
+    # Pictures still loading when the reply finished follow as their own event.
     if late is not None:
         try:
-            got = late.result(timeout=8)
+            found = late.result(timeout=8)
         except Exception:
-            got = None
-        if got:
-            _last_topic[turn.session_id] = got["subject"]
-            yield "references", got
+            found = None
+        if found:
+            last_topic[turn.session_id] = found["subject"]
+            yield "references", found

@@ -248,10 +248,8 @@ EXPERTS: Dict[str, Dict[str, Any]] = {
 # --------------------------------------------------------------------------- #
 # Consultation protocol
 #
-# A specialist is not a tone of voice — it is a procedure. Every expert runs the
-# same four-beat consultation (gather → assess → act → escalate) with its own
-# intake questions, its own evidence, and its own red lines. The shared frame
-# below is what makes them behave like a professional rather than a search box.
+# Every expert runs the same consultation (gather → assess → act → escalate)
+# with its own questions, evidence and red lines.
 # --------------------------------------------------------------------------- #
 
 CONSULT_FRAME = (
@@ -564,9 +562,6 @@ PROTOCOLS: Dict[str, str] = {
 
 DEFAULT_EXPERT = "allrounder"
 
-# Agents that make things rather than hold conversations. They are reached
-# only through a tool (make_document, make_meme…) and never take a turn over:
-# a person asking for a PDF is still talking to Aurora, who asks Quill to
-# write it. Routing the conversation to them used to hand the whole session
-# to a document writer because the word "pdf" scored 5.
+# Agents that make things (Quill, Iris). Reached only through their tools,
+# never by routing: asking for a PDF, you are still talking to Aurora.
 MAKERS = frozenset({"scribe", "studio"})

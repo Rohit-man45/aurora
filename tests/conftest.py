@@ -27,6 +27,16 @@ def schema():
     init_db()
 
 
+@pytest.fixture(autouse=True)
+def no_background_mining(monkeypatch):
+    """After a reply, the agent mines the conversation for memories and
+    standing advice in background threads, and both ask a model. No test
+    here is about mining, so it is switched off to keep the suite offline."""
+    from aurora import agent
+    monkeypatch.setattr(agent, "mine_memories_async", lambda *a, **k: None)
+    monkeypatch.setattr(agent, "mine_standing_async", lambda *a, **k: None)
+
+
 @pytest.fixture(scope="session")
 def client():
     """A client with the lifespan run, so the schema exists."""

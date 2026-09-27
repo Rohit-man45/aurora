@@ -1,14 +1,8 @@
-"""Making pictures out of pictures: captions, memes, GIFs, crops.
+"""Iris's work: memes, captions, crops and GIFs from pictures the person
+already has. It does not generate images from a description.
 
-What this is *not*: an image generator. Nothing here invents a photograph
-from a description — that needs a model this project does not have, and
-promising it would be the kind of lie a person finds out about in one turn.
-Iris works from an image the person already has, and says so plainly when
-there is none.
-
-The image it works on comes from `last_image()` — whatever this session most
-recently uploaded, captured from the camera, or edited in the Studio. That
-is what "make a meme of this" means in a conversation.
+"This" in "make a meme of this" is `last_image()`: the picture this session
+most recently uploaded, took with the camera, or edited.
 """
 
 from __future__ import annotations
@@ -16,10 +10,9 @@ from __future__ import annotations
 import io
 import os
 import threading
-import uuid
 from typing import Any, Dict, List, Optional
 
-from aurora.skills.authoring import _filename, _store_dir, keep
+from aurora.skills.authoring import keep, new_file_path
 
 # The last image each session touched. Bounded and in memory: it is context
 # for the next turn, not storage.
@@ -53,7 +46,7 @@ def _open(raw: bytes):
 
 
 def _save(img, kind: str = "png", name: str = "image") -> Dict[str, Any]:
-    path = os.path.join(_store_dir(), f"{uuid.uuid4().hex[:8]}-{_filename(name, kind)}")
+    path = new_file_path(name, kind)
     if kind == "jpg":
         img.convert("RGB").save(path, "JPEG", quality=92)
     else:
@@ -170,7 +163,7 @@ def make_gif(frames: List[bytes], *, ms_per_frame: int = 250,
         images.append(img)
     size = images[0].size
     images = [im if im.size == size else im.resize(size) for im in images]
-    path = os.path.join(_store_dir(), f"{uuid.uuid4().hex[:8]}-animation.gif")
+    path = new_file_path("animation", "gif")
     images[0].save(path, "GIF", save_all=True, append_images=images[1:],
                    duration=max(40, ms_per_frame), loop=0 if loop else 1,
                    optimize=True)

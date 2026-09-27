@@ -60,24 +60,25 @@ POSITIVE_MARKERS = (
 )
 
 
-def _norm(t: str) -> str:
+def normalise(t: str) -> str:
+    """Lower case, punctuation turned to spaces: for comparing phrases."""
     return re.sub(r"[^a-z0-9 ]", " ", (t or "").lower())
 
 
 def similarity(a: str, b: str) -> float:
     import difflib
-    return difflib.SequenceMatcher(None, _norm(a), _norm(b)).ratio()
+    return difflib.SequenceMatcher(None, normalise(a), normalise(b)).ratio()
 
 
 def detect_signal(user_text: str, prev_user: str, prev_ai: str) -> Optional[Tuple[str, float]]:
     """Classify this turn against the previous one. Local, free and instant —
     an extra model call per turn would burn the daily quota just to observe."""
-    t = " " + _norm(user_text).strip() + " "
+    t = " " + normalise(user_text).strip() + " "
     if len(t.strip()) < 2:
         return None
 
     for m in NEGATIVE_MARKERS:
-        if _norm(m).strip() in t:
+        if normalise(m).strip() in t:
             return ("negative", 1.0)
 
     # Re-asking the same thing means the previous answer did not land.
@@ -85,7 +86,7 @@ def detect_signal(user_text: str, prev_user: str, prev_ai: str) -> Optional[Tupl
         return ("repeat", 0.8)
 
     for m in POSITIVE_MARKERS:
-        if _norm(m).strip() in t:
+        if normalise(m).strip() in t:
             return ("positive", 0.6)
     return None
 

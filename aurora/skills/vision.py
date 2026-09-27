@@ -29,23 +29,14 @@ from aurora.llm import (
 # --------------------------------------------------------------------------- #
 # Vision engine
 #
-# Ordinary chat picks models by speed, which for images meant every request
-# landed on a "-lite" model — the weakest tier at fine-grained localisation.
-# That is why "find the mouse hidden among the cats" came back with the wrong
-# position. Deliberate image work ranks by capability instead, and small-object
-# searches get a second pass over tiles so the target is not a handful of
-# pixels by the time the model sees it.
+# Image work ranks models by what reliably answers, not by speed, and small
+# objects get a second, zoomed-in pass.
 # --------------------------------------------------------------------------- #
 
 VISION_MODES = ("describe", "locate", "read", "analyze", "detect")
 
-# Ordering is from measurement, not assumption. I expected the Pro tier to win
-# and "-lite" to be the weak link; on a ground-truth localisation test the
-# opposite held — flash-lite returned the tightest box, while every Pro model
-# answered 429 because the free tier's Pro quota is tiny. What actually fixed
-# bad positions was the structured prompt below (systematic sweep, normalised
-# box, honest miss) rather than a bigger model, so the chain is ordered by what
-# is reliably available and the accuracy comes from the prompt and the tiles.
+# Measured: flash-lite gave the tightest boxes, and Pro models hit the free
+# tier's tiny quota. Accuracy comes from the prompt and the grid, not size.
 def vision_rank(mid: str) -> int:
     n = mid.lower()
     score = 0
@@ -237,7 +228,7 @@ def _grid_overlay(img: Any) -> bytes:
     """The same image with a labelled grid burnt in. Cell letters are far more
     reliable than free-form coordinates: the model only has to read a label it
     can see rather than estimate a fraction it cannot."""
-    from PIL import Image, ImageDraw
+    from PIL import ImageDraw
 
     over = img.copy()
     draw = ImageDraw.Draw(over, "RGBA")
@@ -328,14 +319,9 @@ def _to_frame(inner: Sequence[float],
 
 def verify_find(img: Any, box: Sequence[float], target: str,
                 chain: List[str]) -> Tuple[bool, float, str]:
-    """Crop the candidate and ask whether the target is really there.
-
-    This is the step that matters. A vision model will return a box with
-    confidence 1.0 for something that is not the target at all — the reported
-    confidence is about its own fluency, not about being right. Cropping to the
-    claim and asking again, with the model told explicitly that catching a bad
-    guess is the point, is what turns a confident wrong answer into an honest
-    miss."""
+    """Crop to the candidate and ask again whether the target is really there.
+    A model's own confidence means little; this check turns a confident wrong
+    answer into an honest miss."""
     crop, _ = _crop_norm(img, box, pad=0.55, min_side=560)
     got = _ask_json(_img_bytes(crop), VERIFY_PROMPT.format(target=target), chain)
     if not got:
@@ -348,14 +334,8 @@ def verify_find(img: Any, box: Sequence[float], target: str,
 
 
 def locate_in_image(raw_image: bytes, target: str) -> Dict[str, Any]:
-    """Grid sweep, then refine inside the winning cells, then verify.
-
-    The earlier one-shot version asked for coordinates straight from the full
-    frame. That works on a sparse picture and fails on a dense one, and worse,
-    it fails *confidently* — pointing at a ball of yarn and reporting 1.0. The
-    grid pass narrows the search to a region the model can actually name, the
-    refine pass looks at that region enlarged, and the verify pass throws the
-    answer away if the crop does not really contain the thing."""
+    """Find `target` in three passes: name the grid cells it is in, look again
+    at those cells enlarged, then verify the best box by cropping to it."""
     img = _img_open(raw_image)
     chain = vision_models()
     tried: List[str] = []

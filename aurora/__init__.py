@@ -8,6 +8,7 @@ The package is layered, and the layers only ever point downwards:
     experts / router            who answers this turn
     memory / learning           what it knows, what it has been taught
     skills/*                    what it can do
+    tools / planner             the model choosing which skills to use
     prompt                      how the system instruction is assembled
     agent         <- all        the loop: perceive, route, retrieve, act, learn
     api/*         <- agent      the HTTP surface

@@ -16,11 +16,8 @@ from aurora.voice import spoken_text
 # --------------------------------------------------------------------------- #
 # Handover summaries
 #
-# A GP appointment is seven minutes long and people forget half of what they
-# meant to say. Aurora has already taken the history — the useful thing is to
-# hand it over: what was reported, when it started, what has been tried, what
-# the numbers were, and the questions worth asking. The same shape works for
-# a trainer, a tutor or a therapist, so the framing is per expert.
+# A handover note: the history Aurora has taken, written up for a doctor,
+# trainer, tutor or therapist to read in a minute.
 # --------------------------------------------------------------------------- #
 
 HANDOVER_TARGET = {

@@ -14,7 +14,7 @@ import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from aurora import db
-from aurora.learning import _norm, similarity
+from aurora.learning import normalise, similarity
 from aurora.llm import generate_json
 from aurora.router import expert_or_default
 
@@ -22,16 +22,9 @@ from aurora.router import expert_or_default
 # --------------------------------------------------------------------------- #
 # Standing advice — the ledger that re-examines itself
 #
-# Every assistant treats a conversation as disposable. It tells you "ibuprofen
-# four hundred milligrams three times a day", you act on that for a fortnight,
-# and when something arrives that invalidates it — a kidney panel, new stomach
-# pain, a pregnancy, an injury — nothing goes back and tells you. The advice is
-# orphaned, and you keep following it.
-#
-# So every actionable thing an expert commits to is recorded here with the
-# assumptions it rested on and the specific conditions that would overturn it.
-# When new evidence appears, every open item is re-checked against it, and
-# anything now unsafe or obsolete is raised unprompted.
+# Advice outlives the conversation it was given in ("ibuprofen 400mg three
+# times a day"). Each piece is recorded with what would overturn it (a kidney
+# result, a pregnancy); when such news arrives, the advice is withdrawn out loud.
 #
 # This is only possible because Aurora already keeps a per-person history,
 # their own documents, and the protocols that produced the advice.
@@ -230,18 +223,15 @@ def reexamine_standing(evidence: str, expert: Optional[str] = None
         item = by_id.get(iid)
         if not item:
             continue
-        # The claimed invalidator has to be one this item actually recorded.
-        # Without this the model free-associates: eGFR 48 was used to withdraw
-        # "stay well-hydrated" and advise fluid restriction, which is wrong
-        # for moderate kidney impairment and is precisely the false alarm that
-        # would make every later warning ignorable.
+        # Only a condition this item recorded can withdraw it; otherwise the
+        # model free-associates, and false alarms make real ones ignorable.
         claimed = str(v.get("invalidator") or "").strip()
         if not claimed:
             continue
         listed = item.get("invalidators") or []
         if not any(similarity(claimed, cond) >= 0.55
-                   or _norm(claimed) in _norm(cond)
-                   or _norm(cond) in _norm(claimed) for cond in listed):
+                   or normalise(claimed) in normalise(cond)
+                   or normalise(cond) in normalise(claimed) for cond in listed):
             continue
         because = str(v.get("because") or "").strip()
         instead = str(v.get("instead") or "").strip()

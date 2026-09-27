@@ -14,10 +14,8 @@ import os
 load_dotenv(override=True)
 
 DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
-# .env deliberately overrides the ambient environment (a stale exported key
-# used to win silently), which also means an exported AGENT_DB_PATH cannot be
-# used to point tests at a scratch file. AURORA_TEST_DB is the one variable
-# that outranks .env, so a test run can never touch real data by accident.
+# .env overrides the shell environment; AURORA_TEST_DB overrides .env, so a
+# test run can never touch the real database.
 DB_PATH = (os.getenv("AURORA_TEST_DB", "").strip()
            or os.getenv("AGENT_DB_PATH", "agent_memory.db"))
 # static/ sits beside the package, not inside it.
