@@ -38,11 +38,15 @@ _UNITS = {
 }
 _WORD_NUM = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4,
              "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
-             "twelve": 12, "fourteen": 14, "half": 0}
+             "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30,
+             "forty": 40, "forty five": 45, "fortyfive": 45, "fourteen": 14,
+             "sixty": 60, "ninety": 90, "half": 0}
 
+# Built from the table above so a word can never be accepted here and then
+# fail to convert — "in twenty minutes" parsed as no time at all.
 _IN_DELAY = re.compile(
-    r"\bin\s+(a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|"
-    r"fourteen|\d{1,4})\s*(minutes?|mins?|hours?|hrs?|days?|weeks?|months?)\b", re.I)
+    r"\bin\s+(" + "|".join(sorted(_WORD_NUM, key=len, reverse=True)) +
+    r"|\d{1,4})\s*(minutes?|mins?|hours?|hrs?|days?|weeks?|months?)\b", re.I)
 # Spoken times are as often words as digits — "call mum at six" is a
 # reminder, and used to parse as no time at all.
 _CLOCK_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,

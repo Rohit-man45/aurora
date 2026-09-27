@@ -28,7 +28,9 @@ cp .env.example .env          # add one free API key
 | **Vision** | Describe, read, detect, and locate — the last with a grid → refine → verify pass, because a single "where is it?" prompt answers confidently and wrongly. |
 | **Browser-native actions** | "Play X", "open Y", "add this to my calendar" become things the page shows itself. Nothing touches the operating system, so it behaves identically on macOS, Windows, Android and iOS. |
 | **Voice both ways** | Web Speech in, neural TTS out, streamed so the first sentence is spoken while the rest is still being written. |
-| **Tool use, decided by the model** | Nine tools as JSON schemas; the model picks them, reads the results and decides again, up to four steps. "Play X and remind me to stretch" is two tools in an order nobody hard-coded. |
+| **Tool use, decided by the model** | Ten tools as JSON schemas; the model picks them, reads the results and decides again, up to four steps. "Play X and remind me to stretch" is two tools in an order nobody hard-coded. |
+| **Agents that consult each other** | Each specialist carries its own tools and its own model chain, and can put a question to another mid-turn: ask Vita about a fever *and* protein, and Forge answers the protein half. |
+| **Scored, not asserted** | `python -m evals.run` prints an accuracy per decision — routing, dispatch, grounding, time, tool choice. Currently 64/64. |
 
 ---
 
@@ -59,7 +61,7 @@ input → │ perceive  │  text, a camera frame, a document → Turn
 
 ### The planner ([`aurora/planner.py`](aurora/planner.py))
 
-Nine tools are described to the model as JSON schemas
+Ten tools are described to the model as JSON schemas
 ([`aurora/tools.py`](aurora/tools.py)); it chooses which to call, sees the
 results, and decides again — up to four steps or twelve seconds.
 
@@ -90,6 +92,37 @@ Three decisions in it worth defending:
 
 The cost is honest: **~600ms on turns that need no tools.** `AURORA_PLANNER=0`
 turns it off if you want to hear the difference.
+
+### Five agents, not five voices
+
+Each specialist carries **its own tools and its own model chain** — a
+mindfulness coach has no business reading through somebody's medical
+documents, and a teacher has no standing advice to withdraw:
+
+| | tools |
+|---|---|
+| Aurora · all-rounder | all ten |
+| Vita · health | + documents, web, standing advice |
+| Forge · fitness | + documents, standing advice |
+| Sol · mindfulness | + standing advice |
+| Kepler · teacher | + web, documents, reference images |
+
+And one of the ten is `ask_specialist`, so an agent can hand the part of a
+question outside its field to the agent whose field it is, inside one turn:
+
+```
+[Vita] "i have a fever — and how much protein should i be eating while i recover"
+
+  tool  ask_specialist {"specialist": "fitness", "question": "How much protein …"}
+  ←     Forge · Nutrition & Fitness
+        "For an average 70-kg adult recovering from a fever, aim for 1.5 g per kg
+         per day — about 105 g, split across 3–4 meals…"
+  →     Vita writes the reply, in its own voice, using Forge's number
+```
+
+A delegated consult is a **leaf**: the specialist answers with its own
+persona and model, but gets no tools and cannot delegate again. One agent
+calling another that calls another is where loops and latency live.
 
 **Not every turn needs a model at all.** `shortcut()` runs before the planner.
 A single plain "remind me tonight at 9" is a regex and a `datetime` — about a
@@ -134,13 +167,14 @@ aurora/
   learning.py     corrections → rules
   prompt.py       how the system instruction is assembled
   agent.py        the loop
-  tools.py        the 9 tools the model can call, as JSON schemas
+  tools.py        the 10 tools the model can call, and which agent carries which
   planner.py      the tool-calling loop: decide → call → observe → decide
   skills/         reminders · viewer · library · web · references
                   vision · documents · standing advice · handover
   api/            system · chat · skills · mind
   app.py          create_app()
-tests/            100 tests, no network, ~6s
+tests/            100 tests, no network, ~5s
+evals/            64 scored decisions: routing, dispatch, grounding, time, tools
 ```
 
 Layers point one way only: `config → db → llm → experts/router →
@@ -152,10 +186,23 @@ cycles, which is what makes it possible to read any one file on its own.
 ## Running it
 
 ```bash
-./run.sh                       # macOS / Linux
-run.bat                        # Windows
-.venv/bin/python -m pytest -q  # the tests
+./run.sh                             # macOS / Linux
+run.bat                              # Windows
+.venv/bin/python -m pytest -q        # 100 tests, offline, ~5s
+.venv/bin/python -m evals.run        # the scorecard, offline
+.venv/bin/python -m evals.run --live # …including the planner's tool choices
 ```
+
+```
+ROUTING       23/23   100%          DISPATCH    10/10   100%
+GROUNDING     13/13   100%          TIMES         6/6   100%
+TOOLS (live)  12/12   100%          TOTAL       64/64   100%
+```
+
+Tests prove the machinery works; evals ask whether the agent makes the right
+*call* — a thing that moves when a prompt changes and no code did. Every
+case in `evals/scenarios.py` that carries a `why` is one that was wrong at
+some point; a suite made of things that never broke measures nothing.
 
 One free key in `.env` is enough — Gemini, Groq or OpenRouter. Add more than
 one and the model chain simply gets deeper: when a provider rate-limits, the
@@ -192,6 +239,9 @@ next one takes the turn and the person never sees it.
 
 - Move embeddings off the request path entirely (a queue, not a thread).
 - Replace the keyword router with a small classifier trained on the traces —
-  the data collection is already there.
-- Per-skill budgets in the trace, so a slow turn points at the phase that
-  cost the time rather than at the total.
+  the data collection is already there, and the eval suite is the scoreboard
+  to prove it is better before it ships.
+- A repository layer: SQL is currently written in a dozen modules against one
+  shared connection, which is the weakest part of the codebase.
+- Long-horizon goals — "track this and check in weekly" — on top of the
+  standing-advice ledger that already exists.

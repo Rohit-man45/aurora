@@ -46,7 +46,8 @@ from aurora.llm import CATALOG, oa_client, split_ref
 MAX_STEPS = 4
 MAX_SECONDS = 12.0
 
-PLANNER_BRIEF = """You are the planning step of a voice assistant. You do NOT write the reply.
+PLANNER_BRIEF = """You are the planning step for {agent}, {field}, one of five specialists
+in a voice assistant. You do NOT write the reply.
 
 Decide which tools — if any — are needed to answer well, call them, and stop
 as soon as you have enough. Another model writes the answer from what you
@@ -60,6 +61,12 @@ Rules:
   a release date. Never for general knowledge you already have.
 - A request to play, open or show something -> show_in_page.
 - A request to be reminded -> set_reminder.
+- Part of the request belonging to another field -> ask_specialist, once,
+  with that part spelled out in full; they cannot see this conversation.
+  You are {agent} ({field}). Nutrition, protein and training belong to
+  fitness; symptoms, medication and test results to health; stress, sleep
+  and anxiety to mindful; explaining a subject to teacher. Answering outside
+  your own field without asking is the mistake to avoid.
 - Never call the same tool twice with the same arguments.
 - Today is {today}."""
 
@@ -111,12 +118,16 @@ def plan(text: str, *, expert: str, session_id: str,
         return out
 
     today = time.strftime("%A %d %B %Y, %H:%M")
+    from aurora.experts import EXPERTS
+    who = EXPERTS.get(expert, EXPERTS["allrounder"])
     messages: List[Dict[str, Any]] = [
-        {"role": "system", "content": PLANNER_BRIEF.format(today=today)}]
+        {"role": "system", "content": PLANNER_BRIEF.format(
+            today=today, agent=who["name"], field=who["title"].lower())}]
     messages += (history or [])[-4:]
     messages.append({"role": "user", "content": text})
 
-    schemas = toolbox.schemas()
+    # Each agent is offered its own tools, not the whole cupboard.
+    schemas = toolbox.schemas(toolbox.tools_for(expert))
     started = time.perf_counter()
     ref = chain[0]
     out.model = ref

@@ -199,7 +199,7 @@ it is accumulating.
 
 ### `tools.py` — the contract with the model
 
-Nine tools, each a JSON schema the model sees and a Python function it does
+Ten tools, each a JSON schema the model sees and a Python function it does
 not. Three rules hold here and they are what make a tool loop safe to run:
 the schema is the whole interface (no session ids, no handles — those are
 bound by the dispatcher from trusted state); a tool never raises into the
@@ -207,10 +207,28 @@ loop (a failure comes back as something the model can read and react to);
 and nothing outward-facing happens here (the tools read, search and prepare;
 anything that leaves the machine is still confirmed in the page).
 
-One of them is worth singling out. `set_reminder` takes the person's *words*
-for the time — "in twenty minutes" — and hands them to the deterministic
-parser. The model extracts, the code computes. That is the hybrid this whole
-project argues for, in six lines.
+Two are worth singling out.
+
+`set_reminder` takes the person's *words* for the time — "in twenty minutes"
+— and hands them to the deterministic parser. The model extracts, the code
+computes. That is the hybrid this whole project argues for, in six lines.
+
+`ask_specialist` is what makes the five personas five *agents*. Each carries
+its own tool allowlist (`AGENT_TOOLS`) and its own model chain
+(`EXPERT_MODELS`), and can put one question to another:
+
+```
+  Vita (health)  ──ask_specialist(fitness, "protein while recovering?")──▶  Forge
+                 ◀──────────  "1.5 g/kg, about 105 g, split 3–4 meals"  ──────
+  Vita writes the reply in its own voice, using Forge's number
+```
+
+A delegated consult is a **leaf**: the specialist gets its persona and its
+model but no tools, and cannot delegate again. It is also given a different
+frame — persona *without* the consultation protocol, because `PROTOCOLS` is a
+script for talking to a person ("gather first, one question at a time") and
+it made peers answer a colleague with "what is your height and weight?",
+which helps nobody.
 
 ### `skills/` — capability, registered
 
@@ -275,9 +293,11 @@ never text the agent read on a page.
 
 ---
 
-## Testing
+## Testing, and scoring
 
-100 tests, no network, about six seconds:
+Two different questions, kept apart on purpose.
+
+**Tests** ask *does the machinery work* — 100 of them, no network, ~5s:
 
 ```bash
 .venv/bin/python -m pytest -q
@@ -302,6 +322,35 @@ def test_a_reminder_never_reaches_a_model(monkeypatch):
     assert called == []
 ```
 
+**Evals** ask a different question — *does the agent make the right call?*
+That is not a pass/fail on one input; it is an accuracy over many, and it
+moves when a prompt changes and no code did.
+
+```bash
+python -m evals.run --live
+```
+
+```
+ROUTING       23/23   100%      which specialist takes this turn
+DISPATCH      10/10   100%      one plain request, or does it need a plan
+GROUNDING     13/13   100%      web, documents, reference images — or none
+TIMES           6/6   100%      what "tonight at nine" resolves to
+TOOLS (live)  12/12   100%      which tools the planning model reaches for
+TOTAL         64/64   100%
+```
+
+The offline sections are deterministic and run in about a second. The live
+section is not — a model choosing tools is a sample, not a function — so it
+is run and reported separately. Mixing the two produces a number you cannot
+trust.
+
+The suite paid for itself on the first run: it caught a margin rule that kept
+"my back has been aching for a week" with the all-rounder, a mindfulness
+expert with no vocabulary for sleep, and `in twenty minutes` parsing as no
+time at all. Every case carrying a `why` in `evals/scenarios.py` is one that
+was wrong at some point — a suite made of things that never broke measures
+nothing.
+
 ---
 
 ## Trade-offs I would defend
@@ -310,6 +359,8 @@ def test_a_reminder_never_reaches_a_model(monkeypatch):
 |---|---|---|
 | Model-driven tool loop **and** deterministic shortcuts | two paths to reason about | a single plain request is a millisecond on the fast path; a compound one needs a planner. Doing only the first gets "play X and remind me" wrong; doing only the second pays 600ms to be told "hi" needs no tools. |
 | Planner on a fast model, answer on the expert's | a second model in the turn | tool choice is an easy call and latency is a feature; persona and protocol stay with the specialist. |
+| Agents delegate one level, never recursively | a specialist cannot chase a follow-up | a second opinion does not need to go shopping to be useful, and depth is where loops and latency live. |
+| Per-agent tool allowlists | five lists to maintain | a mindfulness coach reading someone's medical documents is a bug, not a feature — and nine irrelevant schemas in every prompt is slower for no gain. |
 | Keyword router, not a classifier | needs hand-tuning | transparent, instant, free, and every decision is explainable in a trace. The traces are the training set for the classifier that replaces it. |
 | SQLite, one file | no concurrent writers | it is a single-user agent; the whole memory is inspectable with one tool. |
 | Deterministic skills first | more code than "let the model decide" | a third of turns get faster, free and unhallucinatable. |

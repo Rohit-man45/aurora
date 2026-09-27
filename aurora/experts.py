@@ -149,6 +149,11 @@ EXPERTS: Dict[str, Dict[str, Any]] = {
             "relax": 3, "grounding": 4, "mood": 3, "feeling": 2, "lonely": 3,
             "sad": 3, "worry": 3, "worried": 3, "rumination": 4, "presence": 2,
             "self-care": 4, "reflect": 2,
+            # Sleep is where most stress arrives first, and nobody says "insomnia".
+            "switch off": 3.0, "wind down": 3.0, "insomnia": 3.0,
+            "cant sleep": 3.0, "can t sleep": 3.0, "racing thoughts": 3.5,
+            "overthinking": 3.0, "restless": 2.0, "lie awake": 3.0,
+            "lying awake": 3.0,
         },
     },
     "teacher": {

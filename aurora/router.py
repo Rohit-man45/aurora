@@ -159,6 +159,11 @@ def route_expert(text: str, current: str,
     # Asking outright for something else resets the cost of leaving.
     if NEW_TOPIC.search(raw):
         margin = ROUTE_MARGIN
+    if fresh:
+        # Nothing is being left behind, so there is nothing to charge for it.
+        # "my back has been aching for a week" scores 2.0 against an incumbent
+        # on 0.0 and was still kept by the all-rounder.
+        margin = 0.0
     if scores[best] - mine < margin:
         return current, mine, scores
     return best, scores[best], scores

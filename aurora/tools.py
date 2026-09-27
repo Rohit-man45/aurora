@@ -27,6 +27,8 @@ import json
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
+from aurora.experts import EXPERTS
+from aurora.llm import candidate_models, run_model
 from aurora.memory import recall
 from aurora.skills.library import library_search, library_list
 from aurora.skills.media import resolve_view, view_payload
@@ -147,6 +149,53 @@ def _standing_advice(*, expert: str, session_id: str) -> Dict[str, Any]:
             "note": "What you have already committed this person to. Do not contradict it silently."}
 
 
+# A delegated consultation is a leaf: the specialist answers with its own
+# persona, protocol and model chain, but gets no tools of its own. One agent
+# calling another that calls another is where loops and latency live, and a
+# second opinion does not need to go shopping to be useful.
+CONSULT_FRAME_FOR_PEER = (
+    " RIGHT NOW you are not in a consultation. A colleague — another specialist "
+    "in the same practice — has sent you one question about someone they are "
+    "with. Answer the colleague, not the person. Two or three sentences, the "
+    "specific thing they asked for. You may NOT ask anything back: they cannot "
+    "reply, and an unanswered question is worth nothing to them. Where a detail "
+    "would change your answer, give the general guidance and name the "
+    "assumption you made — 'for an average adult, roughly X; less if they are "
+    "small or unwell'. If the question is outside your field, say so in a line.")
+
+
+def _ask_specialist(specialist: str, question: str, *,
+                    expert: str, session_id: str) -> Dict[str, Any]:
+    """Hand one question to another specialist and bring back their answer.
+
+    This is the delegation that makes the five personas five *agents*: each
+    has its own protocol, its own model chain and its own tools, and a
+    question outside one's field can be answered by the one whose field it
+    is — inside a single turn, without the person being handed around."""
+    target = (specialist or "").strip().lower()
+    if target not in EXPERTS:
+        return {"error": f"No specialist called {specialist!r}. "
+                         f"Available: {', '.join(k for k in EXPERTS if k != 'allrounder')}."}
+    if target == expert:
+        return {"error": "That is you. Answer it yourself."}
+    # Persona, not protocol: PROTOCOLS is a script for consulting a person —
+    # gather first, one question at a time — and it makes a peer answer with
+    # "what is your height and weight?", which helps nobody.
+    system = EXPERTS[target]["persona"] + CONSULT_FRAME_FOR_PEER
+    chain = candidate_models(None, expert=target)
+    last = ""
+    for ref in chain[:2]:
+        try:
+            text, _usage = run_model(ref, question, system_instruction=system,
+                                     temperature=0.4)
+            if text.strip():
+                return {"specialist": EXPERTS[target]["name"], "field": EXPERTS[target]["title"],
+                        "answer": text.strip()[:900], "model": ref}
+        except Exception as exc:
+            last = f"{type(exc).__name__}: {str(exc)[:90]}"
+    return {"error": f"{EXPERTS[target]['name']} could not be reached. {last}"}
+
+
 def _current_time(*, expert: str, session_id: str) -> Dict[str, Any]:
     now = dt.datetime.now()
     return {"iso": now.isoformat(timespec="minutes"),
@@ -199,8 +248,40 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
          "Read back the advice you have already given this person and are still watching.",
          _obj(), _standing_advice),
 
+    Tool("ask_specialist",
+         "Put one question to another specialist and use their answer. Use this when "
+         "part of what was asked is outside your field: health (Vita), fitness and "
+         "nutrition (Forge), mindfulness and stress (Sol), teaching and explanation "
+         "(Kepler). They answer with their own protocol; you still write the reply.",
+         _obj(specialist={"type": "string", "enum": [k for k in EXPERTS if k != "allrounder"],
+                          "description": "Which specialist to consult.", "required": True},
+              question=_str("The single question to put to them, in full — they cannot "
+                            "see this conversation.", required=True)),
+         _ask_specialist),
+
     Tool("current_time", "Today's date and the current time.", _obj(), _current_time),
 ]}
+
+
+# Which tools each agent carries.
+#
+# Not decoration: a mindfulness coach has no business reading through
+# somebody's medical documents, and a teacher has no standing advice to
+# withdraw. Giving every agent every tool would also be slower — nine
+# schemas in the prompt on every turn, most of them irrelevant.
+_EVERY_AGENT = ["current_time", "show_in_page", "set_reminder", "list_reminders",
+                "recall_memory", "ask_specialist"]
+AGENT_TOOLS: Dict[str, List[str]] = {
+    "allrounder": list(TOOLS),                                   # the generalist keeps all of them
+    "health":     _EVERY_AGENT + ["search_documents", "search_web", "standing_advice"],
+    "fitness":    _EVERY_AGENT + ["search_documents", "standing_advice"],
+    "mindful":    _EVERY_AGENT + ["standing_advice"],
+    "teacher":    _EVERY_AGENT + ["search_web", "search_documents", "lookup_references"],
+}
+
+
+def tools_for(expert: str) -> List[str]:
+    return AGENT_TOOLS.get(expert) or list(TOOLS)
 
 
 def schemas(names: Optional[List[str]] = None) -> List[Dict[str, Any]]:
