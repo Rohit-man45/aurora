@@ -120,9 +120,21 @@ def live(card: Scorecard) -> None:
         print(f"{RED}no tool-capable provider configured — skipping live set{OFF}")
         return
 
-    for c in ALL["tools"]:
+    from aurora.skills.imaging import remember_image
+    import io
+    from PIL import Image
+
+    def picture() -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", (640, 480), (40, 120, 200)).save(buf, "JPEG")
+        return buf.getvalue()
+
+    for n, c in enumerate(ALL["tools"]):
+        session = f"eval-live-{n}"
+        if c.image:
+            remember_image(session, picture())      # "this" has to mean something
         try:
-            got = plan(c.text, expert=c.agent, session_id="eval-live")
+            got = plan(c.text, expert=c.agent, session_id=session)
         except Exception as exc:                       # provider trouble
             card.add("tools", False, f"{c.text!r}", f"{type(exc).__name__}: {exc}")
             continue

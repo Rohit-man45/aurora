@@ -1,7 +1,8 @@
 # Aurora
 
 A multimodal voice agent you talk to. It plans each turn — choosing and
-calling its own tools — routes it to one of five specialists, remembers what
+calling its own tools — hands work to six specialist agents behind a single
+visible one, remembers what
 matters about you across sessions, grounds answers in your own documents or
 the live web, and answers a good number of turns without calling a language
 model at all.
@@ -20,7 +21,7 @@ cp .env.example .env          # add one free API key
 
 | | |
 |---|---|
-| **Five specialists** | An all-rounder, plus health, fitness, mindfulness and teaching. Each has a persona *and* a consultation protocol — gather, assess, act, escalate — so "I have a fever" is met with a question, not a lecture. |
+| **One agent, six behind her** | You talk to Aurora. Health, fitness, mindfulness and teaching specialists lead consultations when needed — each with a persona *and* a protocol (gather, assess, act, escalate), so "I have a fever" is met with a question, not a lecture — and two makers write documents and edit pictures. |
 | **Memory that reconciles** | Durable facts are extracted from conversations, embedded, and recalled only when relevant. A new fact supersedes the old one instead of piling up beside it. |
 | **Learns from correction** | A complaint becomes a reflection, a reflection becomes a rule, and rules that keep proving useful are reinforced while the rest decay. |
 | **Grounded answers** | Your uploaded documents are searched before the web, and the web only when the question actually needs today. Sources are numbered off one list and cited. |
@@ -28,9 +29,10 @@ cp .env.example .env          # add one free API key
 | **Vision** | Describe, read, detect, and locate — the last with a grid → refine → verify pass, because a single "where is it?" prompt answers confidently and wrongly. |
 | **Browser-native actions** | "Play X", "open Y", "add this to my calendar" become things the page shows itself. Nothing touches the operating system, so it behaves identically on macOS, Windows, Android and iOS. |
 | **Voice both ways** | Web Speech in, neural TTS out, streamed so the first sentence is spoken while the rest is still being written. |
-| **Tool use, decided by the model** | Ten tools as JSON schemas; the model picks them, reads the results and decides again, up to four steps. "Play X and remind me to stretch" is two tools in an order nobody hard-coded. |
+| **Tool use, decided by the model** | Fourteen tools as JSON schemas; the model picks them, reads the results and decides again, up to four steps. "Play X and remind me to stretch" is two tools in an order nobody hard-coded. |
+| **Makes things, not just answers** | Ask for a PDF, a Word file, a meme, a square crop for a profile picture — Quill and Iris make it, and the reply carries a download card. Nothing leaves the machine. |
 | **Agents that consult each other** | Each specialist carries its own tools and its own model chain, and can put a question to another mid-turn: ask Vita about a fever *and* protein, and Forge answers the protein half. |
-| **Scored, not asserted** | `evals/` prints an accuracy per decision — routing, dispatch, grounding, time, tool choice. Currently 64/64. |
+| **Scored, not asserted** | `evals/` prints an accuracy per decision — routing, dispatch, grounding, time, tool choice. Currently 72/72. |
 
 ---
 
@@ -61,7 +63,7 @@ input → │ perceive  │  text, a camera frame, a document → Turn
 
 ### The planner ([`aurora/planner.py`](aurora/planner.py))
 
-Ten tools are described to the model as JSON schemas
+Fourteen tools are described to the model as JSON schemas
 ([`aurora/tools.py`](aurora/tools.py)); it chooses which to call, sees the
 results, and decides again — up to four steps or twelve seconds.
 
@@ -93,36 +95,57 @@ Three decisions in it worth defending:
 The cost is honest: **~600ms on turns that need no tools.** `AURORA_PLANNER=0`
 turns it off if you want to hear the difference.
 
-### Five agents, not five voices
+### One agent you talk to, six that work for her
 
-Each specialist carries **its own tools and its own model chain** — a
-mindfulness coach has no business reading through somebody's medical
-documents, and a teacher has no standing advice to withdraw:
+Only **Aurora** is visible. The other six carry their own tools and their
+own model chains, and appear only while they are working — a line above the
+reply that says who is doing what, the way Gemini shows its tools:
 
-| | tools |
-|---|---|
-| Aurora · all-rounder | all ten |
-| Vita · health | + documents, web, standing advice |
-| Forge · fitness | + documents, standing advice |
-| Sol · mindfulness | + standing advice |
-| Kepler · teacher | + web, documents, reference images |
+```
+  ⟳  Calling Quill · Documents & PDFs…        ← while it runs
+  ✓  Called Quill · Documents & PDFs  0.2s    ← kept in the transcript
+     I've made your beach-trip packing checklist.
+     ┌──────────────────────────────────────────────┐
+     │ ▣ beach-trip-packing-checklist.pdf  [Download]│
+     └──────────────────────────────────────────────┘
+```
 
-And one of the ten is `ask_specialist`, so an agent can hand the part of a
-question outside its field to the agent whose field it is, inside one turn:
+| agent | what it does | how it is reached |
+|---|---|---|
+| **Aurora** · all-rounder | talks to you; plans every turn | always |
+| Vita · health | consultations: gather, assess, act, escalate | leads when the conversation is medical |
+| Forge · fitness | training, nutrition | leads, or is consulted |
+| Sol · mindfulness | stress, sleep, anxiety | leads, or is consulted |
+| Kepler · teacher | explanations, worksheets | leads, or is consulted |
+| **Quill** · documents | writes PDFs, Word files, Markdown; edits uploaded PDFs | tool only — never takes the conversation |
+| **Iris** · images | memes, crops to a named shape, GIFs | tool only — never takes the conversation |
+
+The split matters. The four conversational specialists may *lead* a
+consultation — a medical history should not be abandoned because work came
+up — and Aurora shows "with Vita" under her name when one is. The two
+**makers** never lead: asking for a PDF is still talking to Aurora, who asks
+Quill to write it. (That was a real bug: "pdf" scored 5 in the router and
+handed the whole session to the document writer.)
+
+Each agent carries its own toolbox — a mindfulness coach has no business
+reading somebody's medical documents — but **making things is everyone's**:
+a teacher asked for a worksheet must be able to call Quill. Without that,
+Kepler guessed at `make_document`'s schema, sent `content` instead of
+`markdown`, and the PDF was never written.
+
+`ask_specialist` is how one agent consults another inside one turn:
 
 ```
 [Vita] "i have a fever — and how much protein should i be eating while i recover"
 
   tool  ask_specialist {"specialist": "fitness", "question": "How much protein …"}
-  ←     Forge · Nutrition & Fitness
-        "For an average 70-kg adult recovering from a fever, aim for 1.5 g per kg
-         per day — about 105 g, split across 3–4 meals…"
-  →     Vita writes the reply, in its own voice, using Forge's number
+  ←     Forge: "about 1.5 g per kg per day — roughly 105 g for a 70 kg adult"
+  →     Vita writes the reply in its own voice, using Forge's number
 ```
 
-A delegated consult is a **leaf**: the specialist answers with its own
-persona and model, but gets no tools and cannot delegate again. One agent
-calling another that calls another is where loops and latency live.
+A delegated consult is a **leaf**: persona and model, but no tools and no
+further delegation. One agent calling another that calls another is where
+loops and latency live.
 
 **Not every turn needs a model at all.** `shortcut()` runs before the planner.
 A single plain "remind me tonight at 9" is a regex and a `datetime` — about a
@@ -161,20 +184,21 @@ aurora/
   config.py       settings, quotas
   db.py           one SQLite file, one guarded connection
   llm.py          three providers behind one call site, with failover
-  experts.py      the five specialists and their consultation protocol
+  experts.py      the seven agents and their protocols
   router.py       who answers this turn
   memory.py       semantic memory: embed, recall, reconcile, decay
   learning.py     corrections → rules
   prompt.py       how the system instruction is assembled
   agent.py        the loop
-  tools.py        the 10 tools the model can call, and which agent carries which
+  tools.py        the 14 tools the model can call, and which agent carries which
   planner.py      the tool-calling loop: decide → call → observe → decide
-  skills/         reminders · viewer · library · web · references
+  skills/         authoring (PDF/Word) · imaging (memes, crops, GIFs)
+                  reminders · viewer · library · web · references
                   vision · documents · standing advice · handover
   api/            system · chat · skills · mind
   app.py          create_app()
-tests/            100 tests, no network, ~5s
-evals/            64 scored decisions: routing, dispatch, grounding, time, tools
+tests/            148 tests, no network, ~3s
+evals/            72 scored decisions: routing, dispatch, grounding, time, tools
 ```
 
 Layers point one way only: `config → db → llm → experts/router →
@@ -188,15 +212,15 @@ cycles, which is what makes it possible to read any one file on its own.
 ```bash
 ./run.sh                             # macOS / Linux
 run.bat                              # Windows
-.venv/bin/python -m pytest -q        # 100 tests, offline, ~5s
+.venv/bin/python -m pytest -q        # 148 tests, offline, ~3s
 .venv/bin/python -m evals.run        # the scorecard, offline
 .venv/bin/python -m evals.run --live # …including the planner's tool choices
 ```
 
 ```
-ROUTING       23/23   100%          DISPATCH    10/10   100%
+ROUTING       26/26   100%          DISPATCH    10/10   100%
 GROUNDING     13/13   100%          TIMES         6/6   100%
-TOOLS (live)  12/12   100%          TOTAL       64/64   100%
+TOOLS (live)  17/17   100%          TOTAL       72/72   100%
 ```
 
 Tests prove the machinery works; evals ask whether the agent makes the right

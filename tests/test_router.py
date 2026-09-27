@@ -57,3 +57,16 @@ def test_emergencies_override_everything(text, expected):
 
 def test_emergency_beats_the_current_consultation():
     assert route_expert("i think i'm having a stroke", "teacher", depth=9)[0] == "health"
+
+
+@pytest.mark.parametrize("text", [
+    "make me a pdf of the water cycle",
+    "make a meme of this",
+    "export this as a document",
+    "crop this to a square for my profile picture",
+])
+def test_makers_never_take_the_conversation(text):
+    """Asking for a PDF is still talking to Aurora, who asks Quill to write
+    it. Routing used to hand the whole session to the document writer
+    because 'pdf' scored 5."""
+    assert route_expert(text, "allrounder", depth=0)[0] not in ("scribe", "studio")

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import time
 from typing import Any, Dict
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from aurora.config import DEFAULT_MODEL
 from aurora.db import _conn, _db_lock
@@ -285,3 +285,61 @@ def skills_catalog() -> Dict[str, Any]:
                    "produces": t.produces} for t in TOOLS.values()],
         "planner": {"models": planner_models(), "max_steps": MAX_STEPS},
     }
+
+
+@router.get("/api/files/{file_id}")
+def made_file(file_id: str, download: int = 1) -> Response:
+    """Serve something an agent made: a PDF, a meme, a GIF.
+
+    Files live in a bounded temp store that sweeps itself — an artefact of a
+    conversation, not a filing cabinet. The id is random and unguessable, and
+    nothing here reads a path from the request."""
+    from fastapi.responses import FileResponse
+    from aurora.skills.authoring import fetch
+    meta = fetch(file_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="That file has expired or never existed.")
+    types = {"pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg",
+             "gif": "image/gif", "md": "text/markdown", "txt": "text/plain",
+             "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+    return FileResponse(
+        meta["path"], media_type=types.get(meta["kind"], "application/octet-stream"),
+        filename=meta["name"] if download else None,
+        headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/files")
+def made_index() -> Dict[str, Any]:
+    """Everything made in this run, newest first."""
+    from aurora.skills.authoring import made_files
+    return {"files": made_files()}
+
+
+@router.post("/api/media/gif")
+async def media_gif(request: Request) -> Dict[str, Any]:
+    """Frames in, animated GIF out.
+
+    The model cannot hand over a burst of camera frames, so this is the one
+    media capability the page drives directly rather than a tool."""
+    body = await request.json()
+    frames = body.get("frames") or []
+    if len(frames) < 2:
+        raise HTTPException(status_code=400, detail="A GIF needs at least two frames.")
+    from aurora.skills.imaging import make_gif
+    raw = [decode_image(str(f)) for f in frames[:40]]
+    made = make_gif(raw, ms_per_frame=int(body.get("ms") or 220))
+    if made.get("error"):
+        raise HTTPException(status_code=400, detail=made["error"])
+    return made
+
+
+@router.post("/api/media/remember")
+async def media_remember(request: Request) -> Dict[str, Any]:
+    """The page tells the server which picture the conversation is about, so
+    'make a meme of this' has something to act on."""
+    body = await request.json()
+    session_id = str(body.get("session_id") or "").strip()
+    raw = decode_image(str(body.get("image_base64") or ""))
+    from aurora.skills.imaging import remember_image
+    remember_image(session_id, raw)
+    return {"ok": True, "bytes": len(raw)}

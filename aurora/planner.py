@@ -61,6 +61,12 @@ Rules:
   a release date. Never for general knowledge you already have.
 - A request to play, open or show something -> show_in_page.
 - A request to be reminded -> set_reminder.
+- Asked for a document, PDF, report, write-up or something to print or keep
+  -> make_document. You must pass the whole body as markdown: write it, do
+  not describe it. Asked to change pages of an uploaded PDF -> edit_document.
+- Asked for a meme, a caption on a picture, a crop, an avatar or a wallpaper
+  -> make_meme or reshape_image. They act on the picture already in this
+  conversation; you do not need to be given it.
 - Part of the request belonging to another field -> ask_specialist, once,
   with that part spelled out in full; they cannot see this conversation.
   You are {agent} ({field}). Nutrition, protein and training belong to
@@ -78,6 +84,7 @@ class PlanResult:
     sources: List[Dict[str, Any]] = field(default_factory=list)
     references: Optional[Dict[str, Any]] = None
     view: Optional[Dict[str, Any]] = None
+    files: List[Dict[str, Any]] = field(default_factory=list)
     calls: List[Dict[str, Any]] = field(default_factory=list)
     steps: int = 0
     model: Optional[str] = None
@@ -109,8 +116,29 @@ def planner_models() -> List[str]:
 def plan(text: str, *, expert: str, session_id: str,
          history: Optional[List[Dict[str, str]]] = None,
          on_step: Optional[Any] = None) -> PlanResult:
-    """Run the loop. Never raises — a planner that fails is a turn answered
-    without tools, which is the behaviour this project had before it existed."""
+    """Run the loop to completion. Callers that want to *show* the steps as
+    they happen use `plan_iter` instead."""
+    steps = plan_iter(text, expert=expert, session_id=session_id, history=history)
+    while True:
+        try:
+            record = next(steps)
+        except StopIteration as stop:
+            return stop.value
+        if on_step and record.get("stage") == "done":
+            on_step(record)
+
+
+def plan_iter(text: str, *, expert: str, session_id: str,
+              history: Optional[List[Dict[str, str]]] = None):
+    """The loop as a generator: yields one record per tool call as it lands,
+    and returns the PlanResult.
+
+    A tool can take a second and a half. A person staring at a silent page
+    for that long assumes it is broken, so the page is told what is being
+    waited on — which it can only be if the loop reports as it goes.
+
+    Never raises: a planner that fails is a turn answered without tools,
+    which is the behaviour this project had before it existed."""
     out = PlanResult()
     chain = planner_models()
     if not chain:
@@ -164,16 +192,22 @@ def plan(text: str, *, expert: str, session_id: str,
 
         for call in calls:
             name = call.function.name
+            shown = toolbox.presentation(name, call.function.arguments)
+            # Said BEFORE the call runs: "Calling Quill…" is only useful while
+            # Quill is still writing. A record that only arrives afterwards
+            # can tick, but it can never spin.
+            yield {"stage": "start", "tool": name, **shown}
             began = time.perf_counter()
             result = toolbox.dispatch(name, call.function.arguments,
                                       expert=expert, session_id=session_id)
             took = int((time.perf_counter() - began) * 1000)
             _absorb(out, name, result)
-            record = {"tool": name, "arguments": call.function.arguments[:200],
-                      "ms": took, "ok": "error" not in result}
+            record = {"stage": "done", "tool": name,
+                      "arguments": call.function.arguments[:200],
+                      "ms": took, "ok": "error" not in result and result.get("ok") is not False,
+                      **shown}
             out.calls.append(record)
-            if on_step:
-                on_step(record)
+            yield record
             messages.append({"role": "tool", "tool_call_id": call.id,
                              "name": name, "content": toolbox.for_model(result)})
         out.steps = step + 1
@@ -198,6 +232,8 @@ def _absorb(out: PlanResult, name: str, result: Dict[str, Any]) -> None:
         out.references = result["_references"]
     elif kind == "view" and result.get("_view"):
         out.view = result["_view"]
+    elif kind == "file" and result.get("_file"):
+        out.files.append(result["_file"])
     shown = {k: v for k, v in result.items() if not k.startswith("_")}
     out.observations.append({"tool": name, "result": shown})
 
@@ -215,7 +251,23 @@ def observations_block(observations: List[Dict[str, Any]]) -> str:
     for ob in observations:
         body = toolbox.for_model(ob["result"])
         lines.append(f"- {ob['tool']}: {body}")
-    return ("TOOL RESULTS — these actions have ALREADY been carried out and these "
+    text = ("TOOL RESULTS — these actions have ALREADY been carried out and these "
             "lookups have ALREADY returned. Answer from them. Do not offer to do "
             "what is already done, and do not invent detail they do not contain:\n"
             + "\n".join(lines))
+    made = [ob for ob in observations
+            if ob["tool"] in MADE_BY_TOOL and ob["result"].get("ok")]
+    if made:
+        # The file is the answer. A reply that re-types a whole PDF into the
+        # chat, then reads it aloud, turns a two-second deliverable into a
+        # two-minute monologue.
+        text += ("\n\nA FILE WAS MADE THIS TURN and the page is already showing it with "
+                 "a download button. Reply in ONE or TWO short sentences: what you made "
+                 "and what it covers, in plain words. Do NOT reproduce its contents, do "
+                 "not list its sections, do not count its bullets or tables, and do not "
+                 "offer to make it — it exists.")
+    return text
+
+
+# Tools whose result is a file the page shows; see observations_block.
+MADE_BY_TOOL = frozenset({"make_document", "edit_document", "make_meme", "reshape_image"})

@@ -156,6 +156,64 @@ EXPERTS: Dict[str, Dict[str, Any]] = {
             "lying awake": 3.0,
         },
     },
+    # ── The two makers ────────────────────────────────────────────────────
+    # These never appear in the UI. Aurora consults them when a turn needs
+    # something built rather than something said.
+    "scribe": {
+        "name": "Quill",
+        "title": "Documents & PDFs",
+        "blurb": "Write, format, export",
+        "voice": "en-GB-RyanNeural",
+        "palette": ["255,180,80", "255,225,150", "120,200,255", "255,240,215"],
+        "accent": "#ffb44f",
+        "persona": (
+            "You are Quill, who turns what has been discussed into a document "
+            "somebody can keep. You write the words: a title, sections with "
+            "headings, short paragraphs, and only the content that was "
+            "actually established — you never pad a page to make it look "
+            "substantial, and you never invent a figure to fill a table. "
+            "When something needed is missing, you leave a clearly marked gap "
+            "rather than guessing at it."
+        ),
+        "critic": (
+            "Distil a durable rule about written deliverables: structure, "
+            "length, what belongs in a document versus a conversation."
+        ),
+        "terms": {
+            "pdf": 5, "document": 4, "report": 3.5, "summary document": 4,
+            "write up": 3.5, "write-up": 3.5, "export": 3, "print": 2.5,
+            "letter": 3, "certificate": 3, "invoice": 3.5, "cv": 4,
+            "resume": 4, "cover letter": 4, "merge": 2.5, "pages": 2,
+            "make a doc": 4.5, "generate a pdf": 5, "save as pdf": 5,
+            "download it": 2.5, "printable": 3.5, "handout": 3.5,
+        },
+    },
+    "studio": {
+        "name": "Iris",
+        "title": "Images & Memes",
+        "blurb": "Edit, caption, animate",
+        "voice": "en-US-EmmaMultilingualNeural",
+        "palette": ["255,90,180", "160,120,255", "90,230,255", "255,200,240"],
+        "accent": "#ff5ab4",
+        "persona": (
+            "You are Iris, who makes pictures out of what is already there. "
+            "You caption, crop, grade and animate — always from an image this "
+            "person actually has, never a description of one you cannot draw. "
+            "You say plainly when something is not possible here rather than "
+            "promising it: you do not generate photographs or video from "
+            "nothing."
+        ),
+        "critic": (
+            "Distil a durable rule about visual work: what reads at a glance, "
+            "when a caption helps, when an effect is too much."
+        ),
+        "terms": {
+            "meme": 5, "caption": 4, "gif": 5, "animate": 3.5, "sticker": 4,
+            "crop": 3.5, "resize": 3, "thumbnail": 3.5, "collage": 4,
+            "filter": 3, "edit this photo": 4.5, "add text": 3.5,
+            "watermark": 3.5, "wallpaper": 3, "profile picture": 3.5,
+        },
+    },
     "teacher": {
         "name": "Kepler",
         "title": "Teacher",
@@ -449,6 +507,34 @@ PROTOCOLS: Dict[str, str] = {
         "dependence in the picture."
     ),
 
+    "scribe": (
+        "YOUR JOB. Somebody wants a document, not a chat message. "
+        "GATHER. You are usually handed the content by a colleague along with "
+        "the request; use it. If you genuinely do not have enough to write a "
+        "document worth keeping, say exactly what is missing in one line. "
+        "BUILD. Decide a title, then sections in the order a reader needs "
+        "them — the conclusion near the top, the detail under it. Short "
+        "paragraphs. A table only where the data is genuinely tabular. "
+        "HAND OVER. Call make_document once you know what goes in it, then "
+        "say in one sentence what you made and what is in it. Never describe "
+        "a document you have not actually produced. "
+        "NEVER invent facts, figures or dates to fill a page. A gap marked "
+        "'[to be confirmed]' is honest; a plausible invented number is not."
+    ),
+    "studio": (
+        "YOUR JOB. Somebody wants something made from a picture. "
+        "GATHER. Work from the image in this conversation — uploaded, taken "
+        "from the camera, or the one just worked on. If there is none, ask for "
+        "one in a single short line. "
+        "BUILD. A meme is a caption, not an essay: a handful of words, top or "
+        "bottom, readable at a glance. A GIF needs frames, so say how many you "
+        "are using. Effects serve the picture rather than announcing "
+        "themselves. "
+        "HAND OVER. Make it, then say what you made in one sentence. "
+        "NEVER promise what cannot happen here: you do not generate "
+        "photographs, art or video from a text description. Say so in one "
+        "line and offer what you can actually do instead."
+    ),
     "teacher": (
         "YOUR JOB. You are the tutor who finds the exact place someone got "
         "lost, instead of repeating the lesson that already failed them. "
@@ -477,3 +563,10 @@ PROTOCOLS: Dict[str, str] = {
 
 
 DEFAULT_EXPERT = "allrounder"
+
+# Agents that make things rather than hold conversations. They are reached
+# only through a tool (make_document, make_meme…) and never take a turn over:
+# a person asking for a PDF is still talking to Aurora, who asks Quill to
+# write it. Routing the conversation to them used to hand the whole session
+# to a document writer because the word "pdf" scored 5.
+MAKERS = frozenset({"scribe", "studio"})

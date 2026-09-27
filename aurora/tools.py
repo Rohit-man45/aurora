@@ -30,6 +30,8 @@ from typing import Any, Callable, Dict, List, Optional
 from aurora.experts import EXPERTS
 from aurora.llm import candidate_models, run_model
 from aurora.memory import recall
+from aurora.skills.authoring import edit_pdf as _edit_pdf, last_pdf, make_document as _make_document
+from aurora.skills.imaging import last_image, make_meme as _make_meme, reshape as _reshape
 from aurora.skills.library import library_search, library_list
 from aurora.skills.media import resolve_view, view_payload
 from aurora.skills.references import references_for
@@ -52,7 +54,11 @@ class Tool:
     run: Callable[..., Any]
     # Results that are really retrieved context are merged into the turn's
     # sources so the existing citation machinery numbers and cites them.
-    produces: str = "observation"      # observation | sources | references | view
+    produces: str = "observation"      # observation | sources | references | view | file
+    # What the page says while this runs, and whose badge it shows. A person
+    # watching a three-second pause deserves to know what it is waiting for.
+    doing: str = "Working"
+    by: Optional[str] = None           # expert id, when another agent does it
 
     def schema(self) -> Dict[str, Any]:
         return {"type": "function",
@@ -175,7 +181,7 @@ def _ask_specialist(specialist: str, question: str, *,
     target = (specialist or "").strip().lower()
     if target not in EXPERTS:
         return {"error": f"No specialist called {specialist!r}. "
-                         f"Available: {', '.join(k for k in EXPERTS if k != 'allrounder')}."}
+                         f"Available: {', '.join(k for k in EXPERTS if k not in ('allrounder', 'scribe', 'studio'))}."}
     if target == expert:
         return {"error": "That is you. Answer it yourself."}
     # Persona, not protocol: PROTOCOLS is a script for consulting a person —
@@ -196,6 +202,86 @@ def _ask_specialist(specialist: str, question: str, *,
     return {"error": f"{EXPERTS[target]['name']} could not be reached. {last}"}
 
 
+def _make_doc(title: str, markdown: str, format: str = "pdf", *,
+              expert: str, session_id: str) -> Dict[str, Any]:
+    """Write a document and hand back something the page can download."""
+    if len((markdown or "").strip()) < 40:
+        return {"ok": False, "retry": True,
+                "note": "The markdown argument was empty or a stub, so nothing was "
+                        "written. Call make_document again with the FULL document in "
+                        "`markdown`: '## Heading' lines, real paragraphs and bullets "
+                        "— several hundred characters of actual content, composed by "
+                        "you. Do not describe what the document would say; write it."}
+    try:
+        made = _make_document(title or "Document", markdown, format)
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    # What is actually in it, so the reply describes the file that exists
+    # rather than a nicer one — an early version called a text-only PDF
+    # "illustrated".
+    from aurora.skills.authoring import parse_blocks
+    blocks = parse_blocks(markdown)
+    headings = [v for k, v in blocks if k in ("h1", "h2", "h3")][:8]
+    return {"ok": True, "name": made["name"], "kind": made["kind"],
+            "bytes": made["bytes"], "_file": made,
+            "contains": {"sections": headings,
+                         "tables": sum(1 for k, _ in blocks if k == "table"),
+                         "bullets": sum(1 for k, _ in blocks if k in ("li", "oli")),
+                         "images": 0},
+            "note": "Made, and the page is showing a download for it. `contains` is "
+                    "for your accuracy only — it has nothing that is not listed there, "
+                    "no pictures — but do not recite counts to the person."}
+
+
+def _edit_document(operation: str, pages: str = "", *,
+                   expert: str, session_id: str) -> Dict[str, Any]:
+    """Page operations on the PDF this session last uploaded."""
+    raw = last_pdf(session_id)
+    if not raw:
+        return {"ok": False, "note": "No PDF has been uploaded in this conversation. "
+                                     "Ask them to attach one."}
+    try:
+        made = _edit_pdf(raw, operation=operation, pages=pages)
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    if made.get("error"):
+        return {"ok": False, "note": made["error"]}
+    return {"ok": True, "name": made["name"], "pages": made.get("pages"),
+            "from_pages": made.get("from_pages"), "_file": made,
+            "note": "Edited copy is ready to download. The original is untouched."}
+
+
+def _meme(top: str = "", bottom: str = "", *,
+          expert: str, session_id: str) -> Dict[str, Any]:
+    raw = last_image(session_id)
+    if not raw:
+        return {"ok": False, "note": "There is no picture in this conversation yet. "
+                                     "Ask them to take one with the camera or upload one."}
+    if not (top or bottom):
+        return {"ok": False, "note": "A meme needs a caption — pass top, bottom or both."}
+    try:
+        made = _make_meme(raw, top=top, bottom=bottom)
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    return {"ok": True, "name": made["name"], "_file": made, "_image": made,
+            "note": "The meme is made and shown in the page."}
+
+
+def _reshape_image(shape: str = "square", *,
+                   expert: str, session_id: str) -> Dict[str, Any]:
+    raw = last_image(session_id)
+    if not raw:
+        return {"ok": False, "note": "No picture in this conversation yet."}
+    try:
+        made = _reshape(raw, preset=shape)
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    if made.get("error"):
+        return {"ok": False, "note": made["error"]}
+    return {"ok": True, "name": made["name"], "size": made.get("size"),
+            "_file": made, "_image": made, "note": "Cropped and ready in the page."}
+
+
 def _current_time(*, expert: str, session_id: str) -> Dict[str, Any]:
     now = dt.datetime.now()
     return {"iso": now.isoformat(timespec="minutes"),
@@ -207,19 +293,20 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
          "Search the documents this person has uploaded (reports, results, notes). "
          "Always try this before search_web when the question mentions 'my' anything.",
          _obj(query=_str("What to look for, in plain words.", required=True)),
-         _search_documents, produces="sources"),
+         _search_documents, produces="sources",
+         doing="Reading your documents"),
 
     Tool("search_web",
          "Search the live web. Only for things that change or that you cannot know: "
          "today's news, prices, scores, a recent release. Never for general knowledge.",
          _obj(query=_str("The search query.", required=True)),
-         _search_web, produces="sources"),
+         _search_web, produces="sources", doing="Searching the web"),
 
     Tool("recall_memory",
          "Look up what is known about this person from earlier conversations.",
          _obj(query=_str("The subject to recall, e.g. 'medication' or 'training'.",
                          required=True)),
-         _recall_memory),
+         _recall_memory, doing="Remembering"),
 
     Tool("set_reminder",
          "Set a reminder. Use the person's own words for the time; they are parsed here.",
@@ -227,39 +314,74 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
                            required=True),
               when=_str("When, in their words: 'tonight at 9', 'in two hours', "
                         "'tomorrow morning'.", required=True)),
-         _set_reminder),
+         _set_reminder, doing="Setting the reminder"),
 
     Tool("list_reminders", "Everything currently on this person's reminder list.",
-         _obj(), _list_reminders),
+         _obj(), _list_reminders, doing="Checking your reminders"),
 
     Tool("show_in_page",
          "Play or open something in the page beside the conversation: a song, a video, "
          "a website, a map, a calendar event. Pass the request in the person's words.",
          _obj(request=_str("The request, e.g. 'play beautiful now by zedd' or "
                            "'open wikipedia'.", required=True)),
-         _show_in_page, produces="view"),
+         _show_in_page, produces="view", doing="Opening it in the page"),
 
     Tool("lookup_references",
          "Fetch pictures and encyclopaedia links about a thing, to show beside the answer.",
          _obj(subject=_str("The thing to illustrate, e.g. 'saturn'.", required=True)),
-         _lookup_references, produces="references"),
+         _lookup_references, produces="references",
+         doing="Finding pictures and links"),
 
     Tool("standing_advice",
          "Read back the advice you have already given this person and are still watching.",
-         _obj(), _standing_advice),
+         _obj(), _standing_advice, doing="Checking what you were told"),
+
+    Tool("make_document",
+         "Write a PDF, Word file or Markdown document from content you provide. "
+         "Use for 'make a PDF', 'write this up', 'give me a report I can keep'. "
+         "You must pass the full body as markdown — headings, paragraphs, bullets, "
+         "tables. Write the content, do not describe it.",
+         _obj(title=_str("The document's title.", required=True),
+              markdown=_str("The whole body in markdown. Real content only — never "
+                            "invent figures to fill a page.", required=True),
+              format={"type": "string", "enum": ["pdf", "docx", "md", "txt"],
+                      "description": "Default pdf."}),
+         _make_doc, produces="file", doing="Writing the document", by="scribe"),
+
+    Tool("edit_document",
+         "Page operations on the PDF this conversation uploaded: keep or extract "
+         "pages, drop pages, rotate, split.",
+         _obj(operation={"type": "string", "enum": ["keep", "drop", "rotate", "split"],
+                         "description": "What to do.", "required": True},
+              pages=_str("Which pages, 1-based: '1-3', '2,5,9'. Empty means all.")),
+         _edit_document, produces="file", doing="Editing the PDF", by="scribe"),
+
+    Tool("make_meme",
+         "Put meme captions on the picture in this conversation. Short, punchy, "
+         "upper case — a caption that needs explaining is not a meme.",
+         _obj(top=_str("Top caption. A handful of words."),
+              bottom=_str("Bottom caption.")),
+         _meme, produces="file", doing="Making the meme", by="studio"),
+
+    Tool("reshape_image",
+         "Crop the picture in this conversation to a named shape: square or avatar, "
+         "story, portrait, wide or wallpaper, banner, thumbnail.",
+         _obj(shape=_str("Which shape, e.g. 'square' or 'story'.", required=True)),
+         _reshape_image, produces="file", doing="Cropping the picture", by="studio"),
 
     Tool("ask_specialist",
          "Put one question to another specialist and use their answer. Use this when "
          "part of what was asked is outside your field: health (Vita), fitness and "
          "nutrition (Forge), mindfulness and stress (Sol), teaching and explanation "
          "(Kepler). They answer with their own protocol; you still write the reply.",
-         _obj(specialist={"type": "string", "enum": [k for k in EXPERTS if k != "allrounder"],
+         _obj(specialist={"type": "string",
+                          "enum": [k for k in EXPERTS if k not in ("allrounder", "scribe", "studio")],
                           "description": "Which specialist to consult.", "required": True},
               question=_str("The single question to put to them, in full — they cannot "
                             "see this conversation.", required=True)),
-         _ask_specialist),
+         _ask_specialist, doing="Consulting"),
 
-    Tool("current_time", "Today's date and the current time.", _obj(), _current_time),
+    Tool("current_time", "Today's date and the current time.", _obj(), _current_time, doing="Checking the time"),
 ]}
 
 
@@ -269,8 +391,13 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
 # somebody's medical documents, and a teacher has no standing advice to
 # withdraw. Giving every agent every tool would also be slower — nine
 # schemas in the prompt on every turn, most of them irrelevant.
+# Making things is everyone's: a teacher asked for a worksheet PDF, or a
+# health consult that ends in "can I have that as a document?", has to be
+# able to call Quill. Without this Kepler guessed at make_document's schema,
+# sent `content` instead of `markdown`, and the PDF was never written.
+_MAKERS = ["make_document", "edit_document", "make_meme", "reshape_image"]
 _EVERY_AGENT = ["current_time", "show_in_page", "set_reminder", "list_reminders",
-                "recall_memory", "ask_specialist"]
+                "recall_memory", "ask_specialist"] + _MAKERS
 AGENT_TOOLS: Dict[str, List[str]] = {
     "allrounder": list(TOOLS),                                   # the generalist keeps all of them
     "health":     _EVERY_AGENT + ["search_documents", "search_web", "standing_advice"],
@@ -313,6 +440,29 @@ def dispatch(name: str, arguments: str, *, expert: str, session_id: str) -> Dict
         return tool.run(**clean, expert=expert, session_id=session_id)
     except Exception as exc:                       # network, provider, parsing
         return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
+
+def presentation(name: str, arguments: str = "") -> Dict[str, Any]:
+    """What the page shows while this call runs.
+
+    "Calling Quill · Documents & PDFs" is a different experience from three
+    silent seconds, and it is the only way a person sees that more than one
+    agent is at work."""
+    tool = TOOLS.get(name)
+    if tool is None:
+        return {"doing": "Working", "agent": None, "agent_name": None}
+    agent = tool.by
+    if name == "ask_specialist":
+        # Whose badge to show is in the arguments, not the tool.
+        try:
+            asked = json.loads(arguments or "{}").get("specialist")
+        except Exception:
+            asked = None
+        agent = asked if asked in EXPERTS else None
+    who = EXPERTS.get(agent or "", None)
+    return {"doing": tool.doing, "agent": agent,
+            "agent_name": who["name"] if who else None,
+            "agent_title": who["title"] if who else None}
 
 
 def for_model(result: Dict[str, Any]) -> str:

@@ -19,28 +19,78 @@
      concentric curvature, specular overhead rim light.
      ═══════════════════════════════════════════════════════════════════ */
   :root {
-    --ai-text: #f4f4f6;
     --bubble-tint: rgba(38, 38, 42, 0.7);
-    --muted: #71717a;
+    /* Layout. Every corner control shares one inset, one size and one gap —
+       they used to sit at 14px or 20px from the edge and measure 44px or
+       48px depending on the corner, which is what read as "not aligned". */
+    --edge: 16px;
+    --edge-top: max(16px, env(safe-area-inset-top));
+    --edge-bottom: max(16px, env(safe-area-inset-bottom));
+    --ctl: 46px;
+    --ctl-gap: 10px;
     --r-outer: 28px;
     --r-inner: 20px;
     --r-pill: 22px;
   }
 
-  /* Appearance. Light mode is a genuine inversion: the shader renders the
-     wave as saturated ink on paper rather than emissive light on black. */
+  /* ── Colour ───────────────────────────────────────────────────────────
+     One scale, defined per theme, and components only ever name a token.
+     Text has three weights and nothing else: primary for what you read,
+     soft for supporting lines, faint for metadata. The rule that keeps a
+     light theme from going grey-on-grey is that the same three tokens have
+     to carry the same *contrast* in both themes, not the same lightness —
+     so light mode is near-black ink, not mid-grey. */
   :root {
     --bg: #000000; --chrome-tint: 255,255,255; --chrome-a: .055;
-    --text-dim: #b8b8c0; --ink: #05050a; --tx: #f0f0f5; --halo: 255,255,255;
+    --ink: #05050a; --halo: 255,255,255;
     --glass-edge: .14; --panel: 20,20,25; --panel-a: .72;
+
+    --tx:        #f2f2f6;      /* what you actually read            AAA on bg */
+    --tx-soft:   #b6b7c2;      /* supporting lines, labels           AA       */
+    --tx-faint:  #85868f;      /* metadata, timestamps, counts       AA large */
+    --text-dim:  var(--tx-soft);
+    --line:      rgba(255,255,255,.10);
+    --line-soft: rgba(255,255,255,.06);
+    --chip-bg:   rgba(255,255,255,.055);
+    --chip-line: rgba(255,255,255,.10);
+    --fill:      rgba(255,255,255,.05);
+    --fill-hi:   rgba(255,255,255,.10);
+    --brand:     #5fe6c0;
+    --brand-ink: #06251e;      /* text on a brand-filled control */
+    --ok:        #5fe6c0;
+    --warn:      #ffc65f;
+    --bad:       #ff8b9a;
+    /* Older names, kept pointing at the scale so one edit moves everything. */
+    --ai-text:   var(--tx);
+    --muted:     var(--tx-faint);
   }
   html[data-theme="graphite"] { --bg: #0c0c11; --chrome-a: .075; }
   html[data-theme="midnight"] { --bg: #05070f; --chrome-tint: 190,215,255; --chrome-a: .07; }
-  html[data-theme="contrast"] { --bg: #000000; --chrome-a: .13; --text-dim: #e4e4e7; }
+  html[data-theme="contrast"] {
+    --bg: #000000; --chrome-a: .13;
+    --tx: #ffffff; --tx-soft: #e2e2e8; --tx-faint: #c2c2cc;
+    --line: rgba(255,255,255,.22); --chip-line: rgba(255,255,255,.26);
+  }
   html[data-theme="light"] {
-    --bg: #f2f3f7; --chrome-tint: 255,255,255; --chrome-a: .58;
-    --text-dim: #55555f; --ink: #0b0b12; --tx: #0b0b12; --halo: 255,255,255;
-    --glass-edge: .55; --panel: 255,255,255; --panel-a: .78;
+    --bg: #eef0f5; --chrome-tint: 255,255,255; --chrome-a: .72;
+    --ink: #0b0b12; --halo: 255,255,255;
+    --glass-edge: .70; --panel: 255,255,255; --panel-a: .86;
+
+    --tx:        #16171d;      /* ink, not grey — the old #55555f was the bug */
+    --tx-soft:   #4a4c58;
+    --tx-faint:  #6c6e7a;
+    --text-dim:  var(--tx-soft);
+    --line:      rgba(10,12,20,.12);
+    --line-soft: rgba(10,12,20,.07);
+    --chip-bg:   rgba(255,255,255,.78);
+    --chip-line: rgba(10,12,20,.10);
+    --fill:      rgba(10,12,20,.045);
+    --fill-hi:   rgba(10,12,20,.085);
+    --brand:     #0f9b78;      /* the dark-mode mint fails contrast on paper */
+    --brand-ink: #ffffff;
+    --ok:        #0f9b78;
+    --warn:      #9a6100;
+    --bad:       #c0344a;
   }
   html, body { height: 100%; background: var(--bg); overscroll-behavior: none; }
   body {
@@ -171,7 +221,7 @@
   .gdrop-item:hover { background: rgba(255,255,255,.09); }
   .gdrop-item:active { transform: scale(.97); }
   .gdrop-item.sel { background: rgba(255,255,255,.13); }
-  .gdrop-item .note { font-size: 10.5px; color: #8b8b93; white-space: nowrap; }
+  .gdrop-item .note { font-size: 10.5px; color: var(--tx-faint); white-space: nowrap; }
   .gdrop-item .tick { width: 14px; flex: none; opacity: 0; }
   .gdrop-item.sel .tick { opacity: 1; }
 
@@ -198,13 +248,13 @@
   #studio > * { position: relative; z-index: 1; }
 
   .ed-top { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,.07); min-width: 0; }
-  .ed-brand { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 640; color: var(--tx, #f0f0f5); flex: none; }
+  .ed-brand { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 640; color: var(--tx, var(--tx)); flex: none; }
   .ed-logo { width: 26px; height: 26px; border-radius: 9px; display: flex; align-items: center; justify-content: center; color: #06251e;
              background: linear-gradient(135deg, #8ff3d6, #3fc6a2); box-shadow: 0 6px 16px -6px rgba(95,230,192,.8), inset 0 1px 0 rgba(255,255,255,.5); }
   .ed-tabs { display: flex; gap: 2px; padding: 3px; border-radius: 13px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
   .ed-tabs::-webkit-scrollbar { display: none; }
   .ed-tab { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-radius: 10px; font-size: 12.5px;
-            color: #b9b9c2; white-space: nowrap; flex: none; }
+            color: var(--tx-soft); white-space: nowrap; flex: none; }
   .ed-tab.on { background: rgba(255,255,255,.11); color: var(--tx, #fff); box-shadow: inset 0 1px 0 rgba(255,255,255,.18); }
   .ed-tab .x { width: 16px; height: 16px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; opacity: .6; font-size: 13px; }
   .ed-tab .x:hover { opacity: 1; background: rgba(255,255,255,.12); }
@@ -215,21 +265,21 @@
   .ed-av { width: 24px; height: 24px; border-radius: 999px; border: 2px solid rgba(20,21,26,.9); margin-left: -7px; font-size: 10px; font-weight: 700;
            display: flex; align-items: center; justify-content: center; color: #06251e; background: linear-gradient(135deg, #cdeee2, #7defcb); }
   .ed-av:first-child { margin-left: 0; }
-  .ed-av.n { background: rgba(255,255,255,.14); color: #d8d8e0; }
+  .ed-av.n { background: rgba(255,255,255,.14); color: var(--tx-soft); }
   .ed-share { padding: 7px 14px; font-size: 12.5px; font-weight: 600; }
   .ed-close { width: 32px; height: 32px; }
 
   .ed-body { display: grid; grid-template-columns: 248px minmax(0, 1fr) 272px; gap: 12px; padding: 12px; min-height: 0; }
   .ed-side { border-radius: 20px; padding: 14px; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; scrollbar-width: thin; }
-  .ed-side h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--tx, #e6e6ee); display: flex; align-items: center; justify-content: space-between; }
+  .ed-side h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--tx, var(--tx)); display: flex; align-items: center; justify-content: space-between; }
   .ed-name { font-family: "New York", "Iowan Old Style", Georgia, "Times New Roman", serif; font-size: 21px; font-weight: 500; letter-spacing: -.01em;
-             color: var(--tx, #f0f0f5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ed-sub { font-size: 11px; color: #8b8b95; margin-top: 2px; }
+             color: var(--tx, var(--tx)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ed-sub { font-size: 11px; color: var(--tx-faint); margin-top: 2px; }
   .ed-tree { display: flex; flex-direction: column; gap: 1px; }
-  .ed-node { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 10px; font-size: 12.5px; color: #cfd0d8; text-align: left;
+  .ed-node { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 10px; font-size: 12.5px; color: var(--tx-soft); text-align: left;
              width: 100%; transition: background .18s ease; }
   .ed-node:hover { background: rgba(255,255,255,.06); }
-  .ed-node.group { font-weight: 600; color: var(--tx, #e6e6ee); }
+  .ed-node.group { font-weight: 600; color: var(--tx, var(--tx)); }
   .ed-node.child { padding-left: 28px; }
   .ed-node.grand { padding-left: 46px; }
   .ed-node.on { background: rgba(95,230,192,.20); color: #fff; box-shadow: inset 0 0 0 1px rgba(95,230,192,.35); }
@@ -237,12 +287,12 @@
   .ed-node.closed .caret { transform: rotate(-90deg); }
   .ed-node .ico { flex: none; width: 16px; height: 16px; opacity: .8; }
   .ed-node .lbl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ed-node .val { flex: none; font-size: 11px; color: #8b8b95; font-variant-numeric: tabular-nums; }
+  .ed-node .val { flex: none; font-size: 11px; color: var(--tx-faint); font-variant-numeric: tabular-nums; }
   .ed-node.on .val { color: rgba(255,255,255,.7); }
   .ed-node .eye { flex: none; width: 18px; height: 18px; border-radius: 5px; opacity: .55; display: flex; align-items: center; justify-content: center; }
   .ed-node .eye:hover { opacity: 1; background: rgba(255,255,255,.12); }
   .ed-node.hiddenlayer .lbl, .ed-node.hiddenlayer .val { opacity: .4; text-decoration: line-through; }
-  .ed-empty { font-size: 11.5px; color: #6f6f7a; padding: 2px 9px; line-height: 1.45; }
+  .ed-empty { font-size: 11.5px; color: var(--tx-faint); padding: 2px 9px; line-height: 1.45; }
   .ed-group-body { display: flex; flex-direction: column; gap: 1px; }
   .ed-group-body.closed { display: none; }
 
@@ -256,17 +306,17 @@
   #stCanvas { max-width: 100%; max-height: 100%; display: block; border-radius: 10px; box-shadow: 0 30px 80px -30px rgba(0,0,0,.9); }
   .ed-stage.zoomed #stCanvas { max-width: none; max-height: none; border-radius: 0; }
   .st-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
-              color: #6f6f7a; font-size: 13px; pointer-events: none; }
-  .st-empty .big { width: 64px; height: 64px; border-radius: 20px; display: flex; align-items: center; justify-content: center; color: #9a9aa4;
+              color: var(--tx-faint); font-size: 13px; pointer-events: none; }
+  .st-empty .big { width: 64px; height: 64px; border-radius: 20px; display: flex; align-items: center; justify-content: center; color: var(--tx-faint);
                    background: rgba(255,255,255,.05); border: 1px dashed rgba(255,255,255,.18); }
   .ed-stage.drag { outline: 2px dashed rgba(120,230,200,.55); outline-offset: -6px; }
   .st-busy { position: absolute; inset: 0; z-index: 3; display: flex; gap: 9px; align-items: center; justify-content: center;
-             background: rgba(8,9,12,.5); backdrop-filter: blur(4px); color: #e6e6ee; font-size: 13px; border-radius: inherit; }
+             background: rgba(8,9,12,.5); backdrop-filter: blur(4px); color: var(--tx); font-size: 13px; border-radius: inherit; }
   .st-spin { width: 15px; height: 15px; border-radius: 999px; border: 2px solid rgba(255,255,255,.22); border-top-color: #5fe6c0;
              animation: st-rot .8s linear infinite; }
   @keyframes st-rot { to { transform: rotate(360deg); } }
   .ed-stage > .st-say { position: absolute; left: 14px; top: 14px; z-index: 2; max-width: min(460px, calc(100% - 28px)); font-size: 13px; line-height: 1.5;
-            color: var(--tx, #eaeaf0); padding: 10px 13px; border-radius: 16px; max-height: 120px; overflow-y: auto; }
+            color: var(--tx, var(--tx)); padding: 10px 13px; border-radius: 16px; max-height: 120px; overflow-y: auto; }
   .st-say.liquid::before, .st-say.liquid::after { display: none; }
   .st-objs { position: absolute; right: 14px; top: 14px; z-index: 2; display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end;
              max-width: 44%; max-height: 120px; overflow-y: auto; }
@@ -279,10 +329,10 @@
             border-radius: 22px; padding: 12px 12px 10px; }
   .ed-ask-in { display: flex; align-items: center; gap: 9px; padding: 0 4px; }
   .ed-ask-in .spark { flex: none; color: #9ff3da; }
-  .ed-ask-in input { flex: 1; min-width: 0; background: transparent; border: 0; outline: none; color: var(--tx, #f0f0f5); font-size: 14.5px; }
+  .ed-ask-in input { flex: 1; min-width: 0; background: transparent; border: 0; outline: none; color: var(--tx, var(--tx)); font-size: 14.5px; }
   .ed-ask-in input::placeholder { color: #7b7b86; }
   .ed-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; padding: 0 2px; }
-  .ed-chip { padding: 6px 11px; border-radius: 10px; font-size: 12.5px; color: #dcdce4; }
+  .ed-chip { padding: 6px 11px; border-radius: 10px; font-size: 12.5px; color: var(--tx-soft); }
   .ed-ask-foot { display: flex; align-items: center; gap: 6px; margin-top: 10px; padding: 0 2px; }
   .ed-ask-foot .liq-ico { width: 32px; height: 32px; border-radius: 10px; }
   .ed-model { padding: 0 10px; height: 32px; border-radius: 10px; font-size: 12px; gap: 6px; }
@@ -292,23 +342,23 @@
               border-radius: 15px; max-width: calc(100% - 32px); overflow-x: auto; scrollbar-width: none; }
   .ed-tools::-webkit-scrollbar { display: none; }
   .ed-tools::before, .ed-tools::after { display: none; }
-  .ed-tool { flex: none; width: 36px; height: 34px; border-radius: 10px; color: #b9b9c2; display: flex; align-items: center; justify-content: center;
+  .ed-tool { flex: none; width: 36px; height: 34px; border-radius: 10px; color: var(--tx-soft); display: flex; align-items: center; justify-content: center;
              transition: background .18s ease, color .18s ease; }
   .ed-tool:hover { background: rgba(255,255,255,.1); color: #fff; }
   .ed-tool.on { background: rgba(95,230,192,.22); color: #9ff3da; }
   .ed-tool svg { width: 17px; height: 17px; }
 
   .ed-sec { display: flex; flex-direction: column; gap: 8px; }
-  .ed-lab { font-size: 12.5px; color: #b9b9c2; display: flex; align-items: center; justify-content: space-between; }
-  .ed-lab small { font-size: 10.5px; color: #7a7a85; }
+  .ed-lab { font-size: 12.5px; color: var(--tx-soft); display: flex; align-items: center; justify-content: space-between; }
+  .ed-lab small { font-size: 10.5px; color: var(--tx-faint); }
   .ed-fields { display: grid; grid-template-columns: 1fr 1fr auto; gap: 7px; align-items: center; }
   .ed-fields.two { grid-template-columns: 1fr 1fr; }
   .ed-field { display: flex; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 10px; font-size: 12px; min-width: 0; }
-  .ed-field span { color: #7a7a85; font-size: 11px; flex: none; }
-  .ed-field input { flex: 1; min-width: 0; width: 100%; background: transparent; border: 0; outline: none; color: var(--tx, #eaeaf0);
+  .ed-field span { color: var(--tx-faint); font-size: 11px; flex: none; }
+  .ed-field input { flex: 1; min-width: 0; width: 100%; background: transparent; border: 0; outline: none; color: var(--tx, var(--tx));
                     font-size: 12.5px; font-variant-numeric: tabular-nums; }
   .ed-field input::-webkit-outer-spin-button, .ed-field input::-webkit-inner-spin-button { -webkit-appearance: none; }
-  .ed-link { width: 30px; height: 30px; border-radius: 9px; color: #9a9aa4; }
+  .ed-link { width: 30px; height: 30px; border-radius: 9px; color: var(--tx-faint); }
   .ed-link.on { color: #9ff3da; }
   .ed-fill { width: 100%; aspect-ratio: 4 / 3; border-radius: 12px; background: #111 center/cover; }
   .ed-btn { width: 100%; padding: 8px 12px; border-radius: 11px; font-size: 12.5px; }
@@ -352,36 +402,34 @@
   #studio .liquid { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(16,17,22,.90); }
   html[data-theme="light"] #studio .liquid { background: rgba(255,255,255,.94); }
   /* Light appearance: the editor's greys are tuned for glass over black. */
-  html[data-theme="light"] .ed-lab, html[data-theme="light"] .ed-node, html[data-theme="light"] .ed-tool,
-  html[data-theme="light"] .ed-tab, html[data-theme="light"] .ed-pane, html[data-theme="light"] .ed-chip,
-  html[data-theme="light"] .ed-side h4 { color: #3a3a44; }
-  html[data-theme="light"] .ed-node .val, html[data-theme="light"] .ed-lab small, html[data-theme="light"] .ed-sub,
-  html[data-theme="light"] .st-film span, html[data-theme="light"] .ed-field span, html[data-theme="light"] .ed-empty,
-  html[data-theme="light"] .st-empty, html[data-theme="light"] .mini-a, html[data-theme="light"] .dock-card-sub { color: #6b6b78; }
-  html[data-theme="light"] .ed-node.on { color: #0b0b12; background: rgba(66,201,166,.22); }
-  html[data-theme="light"] .ed-tool.on, html[data-theme="light"] .ed-node.on .val { color: #0f6b52; }
-  html[data-theme="light"] .ed-tab.on, html[data-theme="light"] .ed-pane.on { color: #0b0b12; background: rgba(0,0,0,.08); }
-  html[data-theme="light"] .ed-stage { background-color: rgba(0,0,0,.05); }
-  html[data-theme="light"] .ed-stage > .st-say { color: #16161c; }
-  html[data-theme="light"] .ed-curve .line { stroke: #1f9b78; }
-  html[data-theme="light"] .ed-curve .hist { fill: rgba(0,0,0,.10); }
-  html[data-theme="light"] .ed-curve .grid { stroke: rgba(0,0,0,.08); }
-  html[data-theme="light"] .ed-ask-in input { color: #0b0b12; }
-  html[data-theme="light"] .st-slide { color: #55555f; }
-  html[data-theme="light"] .st-slide i { color: #16161c; }
-  html[data-theme="light"] .st-slide input[type=range] { background: rgba(0,0,0,.16); }
+  html[data-theme="light"] .ed-node.on { color: var(--tx); background: rgba(15,155,120,.18); }
+  html[data-theme="light"] .ed-tool.on, html[data-theme="light"] .ed-node.on .val { color: #0d6b52; }
+  html[data-theme="light"] .ed-tab.on, html[data-theme="light"] .ed-pane.on {
+    color: var(--tx); background: var(--fill-hi); }
+  html[data-theme="light"] .ed-stage { background-color: var(--fill); }
+  html[data-theme="light"] .ed-curve .line { stroke: #0f9b78; }
+  html[data-theme="light"] .ed-curve .hist { fill: rgba(10,12,20,.12); }
+  html[data-theme="light"] .ed-curve .grid { stroke: rgba(10,12,20,.09); }
+  html[data-theme="light"] .st-slide input[type=range] { background: rgba(10,12,20,.18); }
+  html[data-theme="light"] .st-slide input[type=range]::-webkit-slider-thumb {
+    background: #2a2c36; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+  html[data-theme="light"] .st-film.on canvas { border-color: #0f9b78; }
+  html[data-theme="light"] .ed-tool:hover { background: var(--fill-hi); color: var(--tx); }
+  html[data-theme="light"] .ed-link, html[data-theme="light"] .ed-link.on { color: var(--brand); }
+  html[data-theme="light"] .ed-mic.on { color: var(--brand); border-color: rgba(15,155,120,.4);
+                                        background: rgba(15,155,120,.12); }
   html[data-theme="light"] .mu > .mu-menu.liquid { background: rgba(255,255,255,.92); }
-  .ed-pane { padding: 6px 11px; border-radius: 9px; font-size: 12.5px; color: #b9b9c2; }
+  .ed-pane { padding: 6px 11px; border-radius: 9px; font-size: 12.5px; color: var(--tx-soft); }
   .ed-pane.on { background: rgba(255,255,255,.11); color: #fff; }
   .st-x { width: 30px; height: 30px; border-radius: 999px; display: flex;
-          align-items: center; justify-content: center; color: #b9b9c2; flex: none; }
+          align-items: center; justify-content: center; color: var(--tx-soft); flex: none; }
 
   /* ── History search & handover ────────────────────────────────────────── */
   .hist-search { width: 100%; background: rgba(255,255,255,.05);
                  border: 1px solid rgba(255,255,255,.08); border-radius: 10px;
-                 padding: 7px 10px; font-size: 11.5px; color: var(--tx, #e2e2ea);
+                 padding: 7px 10px; font-size: 11.5px; color: var(--tx, var(--tx));
                  outline: none; }
-  .hist-search::placeholder { color: #62626c; }
+  .hist-search::placeholder { color: var(--tx-faint); }
   .hist-search:focus { border-color: rgba(95,230,192,.40); }
   .hit-why { font-size: 10px; color: #7d8a92; margin-top: 2px; line-height: 1.35;
              display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
@@ -408,13 +456,34 @@
                               transition-delay: 0s; pointer-events: auto; }
   #noteBody { flex: 1; overflow-y: auto; white-space: pre-wrap;
               font: 12.5px/1.62 ui-monospace, SFMono-Regular, Menlo, monospace;
-              color: var(--tx, #dcdce4); background: rgba(255,255,255,.035);
+              color: var(--tx, var(--tx-soft)); background: rgba(255,255,255,.035);
               border: 1px solid rgba(255,255,255,.07); border-radius: 14px;
               padding: 14px 15px; }
   .note-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .note-title { font-size: 14.5px; font-weight: 650; color: var(--tx, #ececf2); }
-  .note-sub { font-size: 11px; color: #7c7c86; margin-top: 2px; }
+  .note-title { font-size: 14.5px; font-weight: 650; color: var(--tx, var(--tx)); }
+  .note-sub { font-size: 11px; color: var(--tx-faint); margin-top: 2px; }
   .note-acts { display: flex; gap: 7px; align-items: center; }
+
+  /* ── Files an agent made ──────────────────────────────────────────────── */
+  .file-tray { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; max-width: 520px; }
+  .file-card { border-radius: 16px; overflow: hidden; background: var(--fill);
+               border: 1px solid var(--line); }
+  .file-preview { display: block; width: 100%; max-height: 280px; object-fit: cover;
+                  cursor: zoom-in; background: var(--fill); }
+  .file-row { display: flex; align-items: center; gap: 11px; padding: 10px 11px; }
+  .file-ico { width: 30px; height: 30px; flex: none; border-radius: 9px; display: flex;
+              align-items: center; justify-content: center; color: var(--brand);
+              background: color-mix(in srgb, var(--brand) 14%, transparent); }
+  .file-ico svg { width: 16px; height: 16px; }
+  .file-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .file-name { font-size: 13px; font-weight: 580; color: var(--tx);
+               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .file-sub { font-size: 10.5px; letter-spacing: .05em; color: var(--tx-faint); }
+  .file-get { flex: none; padding: 7px 14px; border-radius: 999px; font-size: 12px;
+              font-weight: 600; text-decoration: none; color: var(--brand-ink);
+              background: var(--brand); transition: filter .18s ease, transform .2s ease; }
+  .file-get:hover { filter: brightness(1.08); }
+  .file-get:active { transform: scale(.95); }
 
   /* ── References ───────────────────────────────────────────────────────── */
   .ref-strip { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; max-width: 640px; }
@@ -429,7 +498,7 @@
   .ref-more { flex: none; height: 80px; padding: 0 14px; border-radius: 12px; font-size: 12px; color: #c6d3ce;
               background: rgba(95,230,192,.10); border: 1px solid rgba(95,230,192,.28); }
   .ref-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; overflow-y: auto; min-height: 0; }
-  .ref-extract { font-size: 12.5px; line-height: 1.55; color: var(--tx, #dcdce4); padding: 12px 13px;
+  .ref-extract { font-size: 12.5px; line-height: 1.55; color: var(--tx, var(--tx-soft)); padding: 12px 13px;
                  border-radius: 14px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.07); }
   .ref-desc { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: #7fa89b; margin-bottom: 6px; }
   .ref-links { padding-top: 2px; }
@@ -442,7 +511,7 @@
   .lb-title { font-size: 13px; color: #ececf2; max-width: 60ch; text-align: center; }
   .lb-credit { font-size: 11px; color: #9a9aa4; }
   .lb-x { position: absolute; top: -6px; right: -6px; width: 34px; height: 34px; border-radius: 999px;
-          display: flex; align-items: center; justify-content: center; color: #d8d8e0; }
+          display: flex; align-items: center; justify-content: center; color: var(--tx-soft); }
   @media (max-width: 720px) { .ref-img { width: 96px; height: 70px; } .ref-grid { grid-template-columns: repeat(2, 1fr); } .ref-img.big { height: 110px; } }
 
   /* ── Liquid glass material ────────────────────────────────────────────
@@ -485,7 +554,7 @@
   .liq-in { background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.085);
             box-shadow: inset 0 1px 0 rgba(255,255,255,.14); }
   .liq-btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-             border-radius: 999px; color: var(--tx, #e8e8ef);
+             border-radius: 999px; color: var(--tx, var(--tx));
              background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12);
              box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 6px 18px -10px rgba(0,0,0,.7);
              backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%);
@@ -515,13 +584,13 @@
   body.dock-open #dock { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; pointer-events: auto; }
   #dock > * { position: relative; z-index: 1; }
   .dock-head { display: flex; align-items: center; gap: 8px; }
-  .dock-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; color: var(--tx, #e6e6ee);
+  .dock-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; color: var(--tx, var(--tx));
                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #dockBody { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
   #dockSite { width: 100%; border: 0; border-radius: 16px; background: #fff; flex: 1; min-height: 200px; }
   .dock-card { padding: 14px 15px; border-radius: 16px; }
-  .dock-card-title { font-size: 15px; font-weight: 650; color: var(--tx, #ececf2); }
-  .dock-card-sub { font-size: 12px; color: #9a9aa4; margin-top: 3px; }
+  .dock-card-title { font-size: 15px; font-weight: 650; color: var(--tx, var(--tx)); }
+  .dock-card-sub { font-size: 12px; color: var(--tx-faint); margin-top: 3px; }
   .dock-card-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
 
   /* Music and video draw their own chrome; the generic header steps aside. */
@@ -624,7 +693,7 @@
   .mu > .mu-menu.liquid.open { display: flex; }
   .mu-menu > * { position: relative; z-index: 1; }
   .mu-menu a, .mu-menu button { display: flex; align-items: center; gap: 9px; padding: 9px 11px; border-radius: 12px; font-size: 13px;
-                                 color: var(--tx, #ececf2); text-decoration: none; text-align: left; }
+                                 color: var(--tx, var(--tx)); text-decoration: none; text-align: left; }
   .mu-menu a:hover, .mu-menu button:hover { background: rgba(255,255,255,.09); }
   /* A flex column gives an empty aspect-ratio box no height; padding does. */
   .mu-video { display: none; flex: none; margin: 0 12px 12px; border-radius: 18px; overflow: hidden;
@@ -762,7 +831,7 @@
                  background: rgba(95,230,192,.09);
                  border: 1px solid rgba(95,230,192,.30); }
   .act-text { flex: 1; min-width: 180px; font-size: 12.5px; line-height: 1.45;
-              color: var(--tx, #dcdce4); }
+              color: var(--tx, var(--tx-soft)); }
 
   /* ── Standing advice ──────────────────────────────────────────────────── */
   .std-row { padding: 7px 9px; border-radius: 10px; background: rgba(255,255,255,.035);
@@ -771,17 +840,17 @@
   .std-row.obsolete { background: rgba(255,190,80,.08); border-color: rgba(255,200,110,.26); }
   .std-top { display: flex; align-items: flex-start; gap: 7px; }
   .std-text { flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.4;
-              color: var(--tx, #d7d7e0); }
+              color: var(--tx, var(--tx-soft)); }
   .std-row.unsafe .std-text, .std-row.obsolete .std-text { text-decoration: line-through;
               text-decoration-color: rgba(255,255,255,.34); color: #a3a3ad; }
   .std-tag { flex: none; font-size: 8.5px; font-weight: 750; letter-spacing: .08em;
              padding: 2px 5px; border-radius: 5px; text-transform: uppercase;
-             background: rgba(255,255,255,.09); color: #9a9aa4; }
+             background: rgba(255,255,255,.09); color: var(--tx-faint); }
   .std-row.unsafe .std-tag { background: rgba(255,90,110,.26); color: #ffc3cc; }
   .std-row.obsolete .std-tag { background: rgba(255,190,80,.22); color: #ffe0a8; }
   .std-why { font-size: 10px; color: #8e9aa2; margin-top: 4px; line-height: 1.42; }
   .std-row.unsafe .std-why { color: #ffb0bd; }
-  .std-tick { flex: none; width: 18px; height: 18px; border-radius: 5px; color: #7b7b85;
+  .std-tick { flex: none; width: 18px; height: 18px; border-radius: 5px; color: var(--tx-faint);
               display: flex; align-items: center; justify-content: center; font-size: 11px; }
   .std-tick:hover { color: #8ff0d6; background: rgba(95,230,192,.14); }
   .std-badge { font-size: 9.5px; font-weight: 700; letter-spacing: .06em;
@@ -794,10 +863,10 @@
              border: 1px solid rgba(255,255,255,.06); }
   .rem-row.due { background: rgba(95,230,192,.10); border-color: rgba(95,230,192,.30); }
   .rem-main { flex: 1; min-width: 0; }
-  .rem-sub { font-size: 12px; color: var(--tx, #d9d9e2); line-height: 1.35; }
-  .rem-when { font-size: 10px; color: #6f6f7a; margin-top: 2px; }
+  .rem-sub { font-size: 12px; color: var(--tx, var(--tx-soft)); line-height: 1.35; }
+  .rem-when { font-size: 10px; color: var(--tx-faint); margin-top: 2px; }
   .rem-row.due .rem-when { color: #8ff0d6; }
-  .rem-tick { flex: none; width: 20px; height: 20px; border-radius: 6px; color: #7b7b85;
+  .rem-tick { flex: none; width: 20px; height: 20px; border-radius: 6px; color: var(--tx-faint);
               display: flex; align-items: center; justify-content: center; font-size: 12px; }
   .rem-tick:hover { color: #8ff0d6; background: rgba(95,230,192,.14); }
   .rem-badge { font-size: 9.5px; font-weight: 700; letter-spacing: .06em;
@@ -810,19 +879,19 @@
              border: 1px solid rgba(255,255,255,.06); }
   .lib-row:hover { background: rgba(255,255,255,.07); }
   .lib-main { flex: 1; min-width: 0; }
-  .lib-name { font-size: 12px; color: var(--tx, #d9d9e2); white-space: nowrap;
+  .lib-name { font-size: 12px; color: var(--tx, var(--tx-soft)); white-space: nowrap;
               overflow: hidden; text-overflow: ellipsis; }
-  .lib-meta { font-size: 10px; color: #6f6f7a; margin-top: 1px; }
-  .lib-kill { flex: none; width: 20px; height: 20px; border-radius: 6px; color: #7b7b85;
+  .lib-meta { font-size: 10px; color: var(--tx-faint); margin-top: 1px; }
+  .lib-kill { flex: none; width: 20px; height: 20px; border-radius: 6px; color: var(--tx-faint);
               display: flex; align-items: center; justify-content: center; font-size: 14px;
               line-height: 1; }
   .lib-kill:hover { color: #ff8b9a; background: rgba(255,90,110,.12); }
-  .lib-empty { font-size: 11px; color: #61616b; padding: 4px 9px 8px; line-height: 1.45; }
+  .lib-empty { font-size: 11px; color: var(--tx-faint); padding: 4px 9px 8px; line-height: 1.45; }
   .lib-busy { font-size: 11px; color: #8ff0d6; padding: 4px 9px 8px; }
 
   .cite-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: -2px; }
   .cite-lead { font-size: 10px; letter-spacing: .10em; text-transform: uppercase;
-               color: #6f6f7a; margin-right: 2px; }
+               color: var(--tx-faint); margin-right: 2px; }
   .cite { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px 3px 5px;
           border-radius: 8px; font-size: 11px; color: #b9c4cc; text-decoration: none;
           background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09);
@@ -834,7 +903,7 @@
 
   .st-go { padding: 9px 15px; border-radius: 12px; font-size: 12.5px; font-weight: 620;
            color: #06251e; background: linear-gradient(180deg,#7defcb,#42c9a6); flex: none; }
-  .st-chip { padding: 7px 11px; border-radius: 11px; font-size: 12px; color: #c2c2cb;
+  .st-chip { padding: 7px 11px; border-radius: 11px; font-size: 12px; color: var(--tx-soft);
              background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); }
   .st-chip:hover { background: rgba(255,255,255,.09); }
   .st-spacer { flex: 1; }
@@ -844,12 +913,12 @@
   .st-film canvas { width: 100%; aspect-ratio: 1; border-radius: 9px; display: block;
                     border: 1.5px solid transparent; object-fit: cover; }
   .st-film.on canvas { border-color: #5fe6c0; }
-  .st-film span { font-size: 9.5px; color: #8d8d97; letter-spacing: .02em; }
+  .st-film span { font-size: 9.5px; color: var(--tx-faint); letter-spacing: .02em; }
   .st-film.on span { color: #cfeee4; }
 
   .st-slide { display: grid; grid-template-columns: 66px 1fr 30px; align-items: center;
-              gap: 8px; font-size: 11.5px; color: #9b9ba5; }
-  .st-slide i { font-style: normal; text-align: right; color: #c9c9d2; font-variant-numeric: tabular-nums; }
+              gap: 8px; font-size: 11.5px; color: var(--tx-faint); }
+  .st-slide i { font-style: normal; text-align: right; color: var(--tx-soft); font-variant-numeric: tabular-nums; }
   .st-slide input[type=range] { -webkit-appearance: none; appearance: none; height: 3px; min-width: 0;
               border-radius: 99px; background: rgba(255,255,255,.16); outline: none; }
   .st-slide input[type=range]::-webkit-slider-thumb { -webkit-appearance: none;
@@ -901,28 +970,44 @@
   /* Dark ink with a hairline luminous rim: the glow lifts the glyphs off
      whatever the ribbon is doing behind them, so it reads cleanly without the
      harshness of pure white. */
+  /* The reply is the thing you came to read. It used to be near-black ink
+     on a black page, legible only through a five-layer white halo — which
+     read as smeared, struck-through type. Now it is simply the primary text
+     colour, with one soft shadow so it holds up where the wave glows
+     behind it. */
   .ai-text {
-    color: var(--ink);
-    font-size: 17px; line-height: 1.65; letter-spacing: -0.005em;
-    font-weight: 600;
-    text-shadow:
-      0 0 1px rgba(var(--halo), 1),
-      0 0 1.6px rgba(var(--halo), 1),
-      0 0 3px rgba(var(--halo), .8),
-      0 0 8px rgba(var(--halo), .38),
-      0 0 18px rgba(var(--halo), .16);
+    color: var(--tx);
+    font-size: 17px; line-height: 1.62; letter-spacing: -0.006em;
+    font-weight: 450;
+    text-shadow: 0 1px 14px rgba(0,0,0,.55);
+    max-width: 62ch;
   }
   html[data-theme="light"] .ai-text {
-    text-shadow: 0 0 1px rgba(255,255,255,.9), 0 1px 2px rgba(0,0,0,.06);
+    font-weight: 480;
+    text-shadow: 0 1px 12px rgba(255,255,255,.85);
   }
 
   .react-btn { color: var(--muted); transition: color 140ms ease, transform 140ms ease; }
-  .react-btn:hover { color: #a1a1aa; }
+  .react-btn:hover { color: var(--tx-soft); }
   .react-btn:active { transform: scale(0.88); }
   .react-btn.up-active { color: #4ade80; }
   .react-btn.down-active { color: #fb7185; }
 
   #scroller { -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  /* Text scrolled up used to run straight under Aurora's badge and the
+     metrics strip, where it read as one tangled line. It now dissolves
+     before it reaches them: fully transparent under the chrome, fading in
+     over the next 48px. Same at the bottom, above the controls. */
+  #scroller {
+    -webkit-mask-image: linear-gradient(to bottom,
+      transparent 0, transparent calc(env(safe-area-inset-top) + 108px),
+      #000 calc(env(safe-area-inset-top) + 150px),
+      #000 calc(100% - 150px), transparent calc(100% - 92px));
+            mask-image: linear-gradient(to bottom,
+      transparent 0, transparent calc(env(safe-area-inset-top) + 108px),
+      #000 calc(env(safe-area-inset-top) + 150px),
+      #000 calc(100% - 150px), transparent calc(100% - 92px));
+  }
   #scroller::-webkit-scrollbar { display: none; }
   #sessionList::-webkit-scrollbar { display: none; }
 
@@ -935,7 +1020,7 @@
 
   .metric {
     font-variant-numeric: tabular-nums; font-size: 10.5px; letter-spacing: .04em;
-    color: #a1a1aa; background: rgba(255,255,255,.055);
+    color: var(--tx-faint); background: rgba(255,255,255,.055);
     border: 1px solid rgba(255,255,255,.07); border-radius: 999px;
     padding: 3px 9px; white-space: nowrap;
   }
@@ -1034,34 +1119,95 @@
   }
   @keyframes sweep { 0% { left: -110px; } 100% { left: 100%; } }
 
-  /* ── Specialist rail: always visible, never buried in a menu ──────────── */
+  /* ── Aurora's presence, and who is working for her ────────────────────
+     One agent is visible. The specialists appear only while they are
+     working — a line that says who is doing what, then gone. */
   #expertRail {
     position: fixed; left: 0; right: 0; z-index: 39;
-    top: calc(max(14px, env(safe-area-inset-top)) + 58px);
-    /* `safe` matters: with plain `center`, an overflowing flex row spills
-       equally both ways and the first chip becomes unreachable. */
-    display: flex; justify-content: safe center; gap: 8px;
+    top: var(--edge-top); height: var(--ctl); justify-content: center;
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
     padding: 0 14px; pointer-events: none;
-    overflow-x: auto; scrollbar-width: none;
-    scroll-padding-inline: 14px;
   }
-  #expertRail::-webkit-scrollbar { display: none; }
-  .exp-chip {
-    pointer-events: auto; flex: none;
-    display: flex; align-items: center; gap: 7px;
-    padding: 7px 13px 7px 10px; border-radius: 999px;
-    font-size: 11.5px; font-weight: 600; letter-spacing: -.01em;
-    color: #b8b8c0; cursor: pointer; white-space: nowrap;
+  .ctl { width: var(--ctl); height: var(--ctl); }
+  .ctl svg { display: block; flex: none; }
+  /* The camera's status light is decoration, not layout: a later rule made
+     it position:relative, so it took 7px of the row and pushed the icon
+     3.5px off centre. */
+  .bubble > .led { position: absolute !important; }
+
+  .aurora-badge {
+    pointer-events: auto; display: inline-flex; align-items: center; gap: 9px;
+    padding: 7px 15px 7px 11px; border-radius: 999px;
+    font-size: 12px; font-weight: 600; letter-spacing: -.01em;
+    color: var(--tx);
   }
-  .exp-chip .dot {
+  .aurora-badge .dot {
     width: 7px; height: 7px; border-radius: 999px; flex: none;
-    box-shadow: 0 0 8px 1px currentColor; opacity: .55;
-    transition: opacity 260ms ease, transform 260ms cubic-bezier(.22,1.4,.36,1);
+    box-shadow: 0 0 9px 1px currentColor;
+    animation: aurora-pulse 3.4s ease-in-out infinite;
   }
-  .exp-chip .role { font-size: 10px; color: #6b6b76; font-weight: 600; }
-  .exp-chip.on { color: #fff; }
-  .exp-chip.on .dot { opacity: 1; transform: scale(1.35); }
-  .exp-chip.on .role { color: #a1a1aa; }
+  @keyframes aurora-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+  .aurora-name { font-weight: 640; }
+  .aurora-state {
+    font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--tx-faint); padding-left: 2px;
+  }
+  .aurora-with {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11px; font-weight: 550; color: var(--tx-soft);
+    padding-left: 10px; margin-left: 2px; border-left: 1px solid var(--line);
+  }
+  .aurora-with[hidden] { display: none; }
+  /* A phone's top row holds the four controls and nothing else; Aurora
+     takes the line under it and the metrics the line under that. The
+     conversation starts — and fades — below all three. */
+  @media (max-width: 640px) {
+    #expertRail { top: calc(var(--edge-top) + var(--ctl) + 8px) !important; height: auto !important; }
+    .aurora-with { max-width: 44vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    header.chrome { top: calc(var(--edge-top) + var(--ctl) + 50px) !important; }
+    #scroller {
+      padding-top: calc(env(safe-area-inset-top) + 196px) !important;
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0,
+        transparent calc(env(safe-area-inset-top) + 150px), #000 calc(env(safe-area-inset-top) + 188px),
+        #000 calc(100% - 150px), transparent calc(100% - 92px));
+              mask-image: linear-gradient(to bottom, transparent 0,
+        transparent calc(env(safe-area-inset-top) + 150px), #000 calc(env(safe-area-inset-top) + 188px),
+        #000 calc(100% - 150px), transparent calc(100% - 92px));
+    }
+  }
+  .with-dot { width: 6px; height: 6px; border-radius: 999px; flex: none; }
+
+  .agent-work {
+    display: none; flex-direction: column; gap: 5px; align-items: flex-start;
+    margin-bottom: -2px;
+  }
+  .agent-work.on { display: flex; }
+  .work-chip {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 5px 12px 5px 9px; border-radius: 999px;
+    font-size: 12px; font-weight: 550; letter-spacing: -.005em;
+    color: var(--tx-soft); white-space: nowrap; max-width: 100%;
+    background: var(--chip-bg); border: 1px solid var(--chip-line);
+    animation: work-in 280ms cubic-bezier(.22,1,.36,1) both;
+  }
+  @keyframes work-in { from { opacity: 0; transform: translateY(-4px) scale(.97); } }
+  .work-chip.done { color: var(--tx-faint); background: transparent; border-color: var(--line-soft); }
+  .work-chip.failed { color: var(--bad); }
+  .work-label { overflow: hidden; text-overflow: ellipsis; }
+  .work-spin {
+    width: 11px; height: 11px; border-radius: 999px; flex: none;
+    border: 1.6px solid var(--work-accent, var(--brand));
+    border-top-color: transparent; animation: work-spin .7s linear infinite;
+  }
+  @keyframes work-spin { to { transform: rotate(360deg); } }
+  .work-tick {
+    width: 11px; height: 11px; flex: none; display: inline-flex;
+    align-items: center; justify-content: center; font-size: 9.5px; font-weight: 800;
+    color: var(--work-accent, var(--brand));
+  }
+  @media (max-width: 720px) {
+    .work-chip { font-size: 11px; max-width: calc(100vw - 40px); overflow: hidden; text-overflow: ellipsis; }
+  }
 
   /* ── Full-screen handover ─────────────────────────────────────────────
      The shader does the heavy lifting: the wave gathers to white, the palette
@@ -1159,30 +1305,30 @@
   .set-group { padding: 6px 4px 10px; }
   .set-head {
     font-size: 10px; font-weight: 700; letter-spacing: .18em;
-    color: #6e6e79; padding: 8px 12px 6px;
+    color: var(--tx-faint); padding: 8px 12px 6px;
   }
   .set-row {
     display: flex; align-items: center; gap: 10px; width: 100%;
     padding: 10px 12px; border-radius: 16px; cursor: pointer;
-    font-size: 13.5px; color: #e7e7ea; text-align: left;
+    font-size: 13.5px; color: var(--tx); text-align: left;
     transition: background-color 160ms ease, transform 160ms cubic-bezier(.22,1,.36,1);
   }
   .set-row:hover { background: rgba(255,255,255,.07); }
   .set-row:active { transform: scale(.985); }
-  .set-row .ico { width: 16px; flex: none; color: #9a9aa4; display: flex; }
+  .set-row .ico { width: 16px; flex: none; color: var(--tx-faint); display: flex; }
   .set-row .lbl { flex: 1; min-width: 0; }
-  .set-row .val { font-size: 12px; color: #8b8b95; white-space: nowrap; }
+  .set-row .val { font-size: 12px; color: var(--tx-faint); white-space: nowrap; }
   .set-row.danger { color: #fb7185; }
   .set-row.danger .ico { color: #fb7185; }
 
   .seg { display: flex; gap: 4px; padding: 4px 12px 2px; }
   .seg button {
     flex: 1; padding: 7px 6px; border-radius: 13px; font-size: 11.5px; font-weight: 600;
-    color: #9a9aa4; background: rgba(255,255,255,.05);
+    color: var(--tx-faint); background: rgba(255,255,255,.05);
     border: 1px solid rgba(255,255,255,.07); cursor: pointer;
     transition: all 180ms cubic-bezier(.22,1,.36,1);
   }
-  .seg button:hover { color: #d4d4d8; }
+  .seg button:hover { color: var(--tx-soft); }
   .seg button.on { color: #fff; background: rgba(255,255,255,.15); border-color: rgba(255,255,255,.2); }
 
   .swch { width: 40px; height: 24px; border-radius: 999px; flex: none; position: relative;
@@ -1197,7 +1343,7 @@
   .handoff {
     display: inline-flex; align-items: center; gap: 8px;
     font-size: 11px; font-weight: 600; letter-spacing: .06em;
-    padding: 6px 12px; border-radius: 999px; color: #d4d4d8;
+    padding: 6px 12px; border-radius: 999px; color: var(--tx-soft);
     background: rgba(255,255,255,.05);
     border: 1px solid rgba(255,255,255,.12);
     animation: handoffIn 520ms cubic-bezier(.22,1.3,.36,1) both;
@@ -1206,20 +1352,37 @@
     from { opacity: 0; transform: translateY(8px) scale(.94); }
     to   { opacity: 1; transform: none; }
   }
+  /* Light mode needs only what the tokens cannot express: glass sits on a
+     pale ground, so its rim, shadow and fills invert rather than lighten. */
   html[data-theme="light"] .set-row,
   html[data-theme="light"] .gdrop-item,
-  html[data-theme="light"] #veilName { color: #16161c; }
+  html[data-theme="light"] #veilName { color: var(--tx); }
   html[data-theme="light"] .set-head,
   html[data-theme="light"] .set-row .val,
-  html[data-theme="light"] .gdrop-item .note { color: #6b6b78; }
-  html[data-theme="light"] .exp-chip { color: #44444f; }
-  html[data-theme="light"] .exp-chip.on { color: #0b0b12; }
-  html[data-theme="light"] .metric { color: #55555f; background: rgba(0,0,0,.05);
-                                     border-color: rgba(0,0,0,.08); }
-  html[data-theme="light"] .user-bubble { color: #15151b; }
-  html[data-theme="light"] #launchPrompt { color: #7a7a86; }
+  html[data-theme="light"] .gdrop-item .note { color: var(--tx-faint); }
+  html[data-theme="light"] .metric { color: var(--tx-soft); background: var(--fill);
+                                     border-color: var(--line); }
+  html[data-theme="light"] .user-bubble {
+    color: var(--tx); background: #ffffff; border-color: var(--line);
+    box-shadow: 0 1px 0 rgba(255,255,255,.9) inset, 0 8px 24px -14px rgba(20,22,40,.35); }
+  html[data-theme="light"] #launchPrompt { color: var(--tx-faint); }
   html[data-theme="light"] .lg, html[data-theme="light"] .lg-bar,
-  html[data-theme="light"] .bubble { color: #23232b; }
+  html[data-theme="light"] .bubble { color: var(--tx); }
+  html[data-theme="light"] .gdrop-item:hover,
+  html[data-theme="light"] .set-row:hover { background: var(--fill-hi); }
+  html[data-theme="light"] .gdrop-item.sel { background: rgba(15,155,120,.14); }
+  html[data-theme="light"] .aurora-badge { color: var(--tx); }
+  /* A dashed white outline is invisible on paper. */
+  html[data-theme="light"] #dropVeil { border-color: rgba(10,12,20,.35);
+                                       background: rgba(240,242,248,.75); color: var(--tx); }
+  html[data-theme="light"] .st-chip, html[data-theme="light"] .cite {
+    background: var(--fill); border-color: var(--line); color: var(--tx-soft); }
+  html[data-theme="light"] .st-go, html[data-theme="light"] .rem-badge {
+    color: #fff; background: linear-gradient(180deg, #17b48c, #0f9b78); }
+  html[data-theme="light"] .ref-more { background: rgba(15,155,120,.10);
+    border-color: rgba(15,155,120,.30); color: #0d6b52; }
+  html[data-theme="light"] .std-tag, html[data-theme="light"] .std-badge {
+    background: var(--fill-hi); color: var(--tx-soft); }
   html[data-theme="light"] #settings, html[data-theme="light"] .gdrop-menu {
     box-shadow: inset 0 1.2px 1.2px rgba(255,255,255,.9), 0 28px 60px -18px rgba(20,20,40,.28);
   }
@@ -1230,7 +1393,7 @@
               transition: opacity 200ms ease; border: 2px dashed rgba(255,255,255,.35);
               background: rgba(10,12,20,.55); backdrop-filter: blur(6px);
               display: flex; align-items: center; justify-content: center;
-              font-size: 15px; letter-spacing: .08em; color: #d4d4d8; font-weight: 600; }
+              font-size: 15px; letter-spacing: .08em; color: var(--tx-soft); font-weight: 600; }
   #dropVeil.on { opacity: 1; }
 </style>
 </head>
@@ -1292,16 +1455,16 @@
   </aside>
 
   <!-- ═══ Floating glass bubbles + telemetry HUD ═══ -->
-  <button id="menuBtn" class="lg bubble press fixed w-11 h-11 rounded-full flex items-center justify-center text-zinc-200"
-          style="z-index: 46; left: 14px; top: max(14px, env(safe-area-inset-top));" aria-label="History">
+  <button id="menuBtn" class="lg bubble press fixed ctl rounded-full flex items-center justify-center text-zinc-200"
+          style="z-index: 46; left: var(--edge); top: var(--edge-top);" aria-label="History">
         <span class="sheen"></span>
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
       <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="15" y2="18"/>
     </svg>
   </button>
 
-  <button id="settingsBtn" class="lg bubble press fixed w-11 h-11 rounded-full flex items-center justify-center text-zinc-200"
-          style="z-index: 46; right: 70px; top: max(14px, env(safe-area-inset-top));" aria-label="Settings">
+  <button id="settingsBtn" class="lg bubble press fixed ctl rounded-full flex items-center justify-center text-zinc-200"
+          style="z-index: 46; right: calc(var(--edge) + var(--ctl) + var(--ctl-gap)); top: var(--edge-top);" aria-label="Settings">
     <span class="sheen"></span>
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <circle cx="12" cy="12" r="3"/>
@@ -1320,8 +1483,8 @@
       </div>
 
   </div>
-  <button id="quotaBubble" class="lg bubble press fixed w-11 h-11 rounded-full flex items-center justify-center"
-          style="z-index: 46; right: 126px; top: max(14px, env(safe-area-inset-top));"
+  <button id="quotaBubble" class="lg bubble press fixed ctl rounded-full flex items-center justify-center"
+          style="z-index: 46; right: calc(var(--edge) + 2 * (var(--ctl) + var(--ctl-gap))); top: var(--edge-top);"
           aria-label="Remaining requests" title="Requests remaining today">
     <span class="sheen"></span>
     <svg width="34" height="34" viewBox="0 0 34 34">
@@ -1458,7 +1621,7 @@
             <button class="liq-btn ed-chip press" data-act="describe">Describe it</button>
             <button class="liq-btn ed-chip press" data-act="read">Read the text</button>
             <button class="liq-btn ed-chip press" data-say="make it cinematic">Make it cinematic</button>
-            <button class="liq-btn ed-chip press" data-say="a bit brighter">Brighter</button>
+            <button class="liq-btn ed-chip press" data-say="make this into a funny meme">Make it a meme</button>
           </div>
           <div class="ed-ask-foot">
             <button class="liq-btn liq-ico press" id="edAskPlus" title="Open a photo">
@@ -1559,8 +1722,8 @@
     </div>
   </section>
 
-  <button id="expandBtn" class="lg bubble press fixed w-11 h-11 rounded-full flex items-center justify-center text-zinc-200"
-          style="z-index: 46; right: 14px; top: max(14px, env(safe-area-inset-top));" aria-label="Fullscreen">
+  <button id="expandBtn" class="lg bubble press fixed ctl rounded-full flex items-center justify-center text-zinc-200"
+          style="z-index: 46; right: var(--edge); top: var(--edge-top);" aria-label="Fullscreen">
         <span class="sheen"></span>
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>
@@ -1568,7 +1731,7 @@
   </button>
 
   <header class="chrome fixed left-0 right-0 z-40 flex justify-center px-3"
-          style="top: calc(max(14px, env(safe-area-inset-top)) + 106px);">
+          style="top: calc(var(--edge-top) + var(--ctl) + 10px);">
     <div class="lg-bar rounded-full flex items-center gap-1.5 px-2.5 py-1.5 max-w-full">
       <span class="beacon shrink-0"></span>
 
@@ -1609,7 +1772,7 @@
   </div>
 
   <!-- ═══ Conversation ═══ -->
-  <main id="scroller" class="chrome relative z-10 h-full overflow-y-auto px-4 pt-[calc(env(safe-area-inset-top)+164px)] pb-[42vh]">
+  <main id="scroller" class="chrome relative z-10 h-full overflow-y-auto px-4 pt-[calc(env(safe-area-inset-top)+156px)] pb-[42vh]">
     <div id="thread" class="mx-auto w-full max-w-2xl flex flex-col gap-7"></div>
   </main>
 
@@ -1634,20 +1797,20 @@
   </div>
 
   <!-- ═══ Floating action dock — split so the ribbon centre stays clear ═══ -->
-  <div class="chrome fixed left-0 right-0 z-40 flex items-end justify-between px-5 pointer-events-none"
-       style="bottom: max(18px, env(safe-area-inset-bottom));">
+  <div class="chrome fixed left-0 right-0 z-40 flex items-end justify-between pointer-events-none"
+       style="bottom: var(--edge-bottom); padding-inline: var(--edge);">
 
-    <div class="flex items-center gap-3 pointer-events-auto">
-      <button id="speakerBtn" class="lg bubble press relative w-12 h-12 rounded-full flex items-center justify-center text-zinc-200" aria-label="Voice output">
+    <div class="flex items-center pointer-events-auto" style="gap: var(--ctl-gap);">
+      <button id="speakerBtn" class="lg bubble press relative ctl rounded-full flex items-center justify-center text-zinc-200" aria-label="Voice output">
         <span class="sheen"></span><span id="speakerIcon"></span></button>
-      <button id="cameraBtn" class="lg bubble press relative w-12 h-12 rounded-full flex items-center justify-center text-zinc-200" aria-label="Camera" title="Tap to capture, hold to close">
+      <button id="cameraBtn" class="lg bubble press relative ctl rounded-full flex items-center justify-center text-zinc-200" aria-label="Camera" title="Tap to capture, hold to close">
         <span class="sheen"></span>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>
         </svg>
         <span id="camLed" class="led"></span>
       </button>
-      <button id="studioBtn" class="lg bubble press relative w-12 h-12 rounded-full flex items-center justify-center text-zinc-200" aria-label="Image studio" title="Image studio — look, find, edit">
+      <button id="studioBtn" class="lg bubble press relative ctl rounded-full flex items-center justify-center text-zinc-200" aria-label="Image studio" title="Image studio — look, find, edit">
         <span class="sheen"></span>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="3" width="18" height="18" rx="2.5"/><circle cx="8.8" cy="9" r="1.9"/>
@@ -1659,14 +1822,14 @@
     <div id="statusChip" class="chip bubble press rounded-full px-3.5 py-1.5 text-zinc-400 cursor-pointer pointer-events-auto mb-[86px]" id-collision-guard="1"
          title="Tap to toggle the microphone">IDLE</div>
 
-    <div class="flex items-center gap-3 pointer-events-auto">
-      <button id="uploadBtn" class="lg bubble press relative w-12 h-12 rounded-full flex items-center justify-center text-zinc-200" aria-label="Upload document" title="Scan a document">
+    <div class="flex items-center pointer-events-auto" style="gap: var(--ctl-gap);">
+      <button id="uploadBtn" class="lg bubble press relative ctl rounded-full flex items-center justify-center text-zinc-200" aria-label="Upload document" title="Scan a document">
         <span class="sheen"></span>
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/>
         </svg>
       </button>
-      <button id="keyboardBtn" class="lg bubble press relative w-12 h-12 rounded-full flex items-center justify-center text-zinc-200" aria-label="Keyboard">
+      <button id="keyboardBtn" class="lg bubble press relative ctl rounded-full flex items-center justify-center text-zinc-200" aria-label="Keyboard">
         <span class="sheen"></span>
         <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="10" x2="6" y2="10"/><line x1="10" y1="10" x2="10" y2="10"/><line x1="14" y1="10" x2="14" y2="10"/><line x1="18" y1="10" x2="18" y2="10"/><line x1="8" y1="14" x2="16" y2="14"/>
@@ -2351,6 +2514,52 @@ const ICON_UP = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" str
 const ICON_DOWN = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2v11l-5 9a2.5 2.5 0 0 1-2.4-3.2L10.5 15H5a2.5 2.5 0 0 1-2.4-3.2l2-7A3 3 0 0 1 7.5 2z"/><path d="M17 13h3a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1h-3"/></svg>';
 
 /** Attach the reaction row and correction editor to an existing message. */
+const FILE_ICONS = {
+  pdf: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M8 15h1.5a1.5 1.5 0 0 0 0-3H8v6"/><path d="M14 18v-6h1.5a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2z"/></svg>',
+  docx: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13l1.5 5L11 14l1.5 4L14 13"/></svg>',
+  gif: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M11 10.5A2.5 2.5 0 1 0 11 14h1v-2"/><path d="M14.5 9.5v5M17 9.5h3M17 12h2"/></svg>',
+  file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+};
+
+function prettyBytes(n) {
+  if (!n) return "";
+  return n < 1024 ? n + " B"
+       : n < 1048576 ? (n / 1024).toFixed(0) + " KB"
+       : (n / 1048576).toFixed(1) + " MB";
+}
+
+/** A thing an agent made, as something you can actually open. */
+function fileCard(f) {
+  const image = ["jpg", "png", "gif"].includes(f.kind);
+  const card = document.createElement("div");
+  card.className = "file-card" + (image ? " is-image" : "");
+  if (image) {
+    const img = document.createElement("img");
+    img.className = "file-preview";
+    img.src = API + f.url + "?download=0";
+    img.alt = f.name;
+    img.addEventListener("click", () => Dock.lightbox({
+      title: f.name, url: API + f.url + "?download=0",
+      thumb: API + f.url + "?download=0", source: "Made here" }));
+    card.appendChild(img);
+  }
+  const row = document.createElement("div");
+  row.className = "file-row";
+  row.innerHTML =
+    '<span class="file-ico">' + (FILE_ICONS[f.kind] || FILE_ICONS.file) + "</span>"
+    + '<span class="file-meta"><span class="file-name">' + escapeHtml(f.name) + "</span>"
+    + '<span class="file-sub">' + f.kind.toUpperCase()
+    + (f.bytes ? " · " + prettyBytes(f.bytes) : "") + "</span></span>";
+  const get = document.createElement("a");
+  get.className = "file-get press";
+  get.href = API + f.url;
+  get.setAttribute("download", f.name);
+  get.textContent = image ? "Save" : "Download";
+  row.appendChild(get);
+  card.appendChild(row);
+  return card;
+}
+
 function decorateAI(wrap, text, userMsg, meta) {
   const row = document.createElement("div");
   row.className = "flex items-center gap-4 flex-wrap";
@@ -2360,6 +2569,16 @@ function decorateAI(wrap, text, userMsg, meta) {
   const down = document.createElement("button");
   down.className = "react-btn"; down.innerHTML = ICON_DOWN; down.title = "Teach a correction";
   row.appendChild(up); row.appendChild(down);
+
+  // Something an agent made this turn: a PDF, a meme, a GIF. An image is
+  // shown; anything else is a card you can open or save. A file that only
+  // exists as a sentence saying it exists is not a deliverable.
+  if (meta && meta.files && meta.files.length) {
+    const tray = document.createElement("div");
+    tray.className = "file-tray";
+    meta.files.forEach((f) => tray.appendChild(fileCard(f)));
+    wrap.appendChild(tray);
+  }
 
   // Pictures and links beside an answer about a thing — the strip Gemini
   // shows, built from open sources.
@@ -2574,7 +2793,8 @@ async function sendMessage(text) {
     state.lastAI = payload.reply || "";
     renderAI(state.lastAI, state.lastUser, { grounded: payload.grounded,
                                              document: payload.document,
-                                             sources: payload.sources });
+                                             sources: payload.sources,
+                                             files: payload.files });
     state.busy = false;
     loadSessions();
     speak(state.lastAI);
@@ -2589,6 +2809,7 @@ async function sendMessage(text) {
     moment it completes, so synthesis overlaps generation instead of following
     it. Returns false if streaming is unavailable, so the caller can fall back. */
 async function streamTurn(text, image, thinking) {
+  const chips = {};            // tool name → its "calling…" row, until it returns
   let res;
   try {
     res = await fetch(API + "/api/chat/stream", {
@@ -2606,6 +2827,12 @@ async function streamTurn(text, image, thinking) {
 
   const wrap = document.createElement("div");
   wrap.className = "flex flex-col items-start gap-3 msg-in";
+  // The steps sit above the answer, and stay: the transcript keeps a record
+  // of which agents worked on each reply, the way Gemini shows its tools.
+  const work = document.createElement("div");
+  work.className = "agent-work";
+  wrap.appendChild(work);
+  AgentWork.attach(work);
   const para = document.createElement("div");
   para.className = "ai-text whitespace-pre-wrap";
   wrap.appendChild(para);
@@ -2627,7 +2854,7 @@ async function streamTurn(text, image, thinking) {
     para.textContent = state.lastAI;
     decorateAI(wrap, state.lastAI, state.lastUser,
                payload ? { grounded: payload.grounded, document: payload.document,
-                           sources: payload.sources,
+                           sources: payload.sources, files: payload.files,
                            references: payload.references || lateRefs } : null);
     if (payload) applyTelemetry(payload);
     if (payload && payload.reminder) loadReminders(false);
@@ -2692,7 +2919,22 @@ async function streamTurn(text, image, thinking) {
       if (ev === "start") {
         if (d.expert && d.expert !== state.expert) {
           applyExpert(d.expert, { silent: true });
-          if (d.handoff) renderHandoff(d.handoff);
+          if (d.handoff) {
+            renderHandoff(d.handoff);
+            thread.appendChild(wrap);   // the note introduces the reply, not the other way round
+          }
+        }
+        AgentWork.state("thinking");
+      } else if (ev === "tool") {
+        // Announced before the call runs, so the spinner is honest: it spins
+        // while Quill is writing and ticks when the file exists.
+        if (d.stage === "start") {
+          chips[d.tool] = AgentWork.show(d);
+          AgentWork.state(d.agent ? "delegating" : "working");
+        } else {
+          const row = chips[d.tool] || AgentWork.show(d);
+          AgentWork.settle(row, d);
+          delete chips[d.tool];
         }
       } else if (ev === "delta") {
         full += d.t;
@@ -2707,6 +2949,8 @@ async function streamTurn(text, image, thinking) {
         flushSpeech(false);
       } else if (ev === "done") {
         payload = d;
+        AgentWork.state("ready");
+        AgentWork.clear();
         // The turn is over the moment 'done' lands. Anything after it is a
         // late extra, and the person must not be kept waiting for it.
         finishTurn();
@@ -2891,27 +3135,76 @@ async function loadModels() {
   }
 }
 
-/** Build the always-visible specialist rail. */
+/* One presence, not five.
+   Aurora is the only agent a person talks to. The specialists exist, carry
+   their own tools and answer their own questions, but they are staff — they
+   appear only while they are working, as a line that says who is doing what,
+   and then they are gone. Choosing a specialist by hand was asking the
+   person to do the routing the agent is for. */
 function renderExpertRail() {
   const rail = $("expertRail");
+  if (!rail) return;
+  const me = state.experts.find((e) => e.id === "allrounder") || state.experts[0];
   rail.innerHTML = "";
-  state.experts.forEach((ex) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "exp-chip bubble press" + (ex.id === state.expert ? " on" : "");
-    b.dataset.id = ex.id;
-    b.innerHTML =
-      '<span class="sheen"></span>' +
-      '<span class="dot" style="background:' + ex.accent + ';color:' + ex.accent + '"></span>' +
-      "<span>" + ex.name + '</span><span class="role">' + ex.title + "</span>";
-    b.addEventListener("click", (e) => {
-      if (ex.id === state.expert) return;
-      const r = b.getBoundingClientRect();
-      applyExpert(ex.id, { origin: { x: r.left + r.width / 2, y: r.top + r.height / 2 } });
-    });
-    rail.appendChild(b);
-  });
+  if (!me) return;
+  const badge = document.createElement("div");
+  badge.className = "aurora-badge bubble";
+  badge.innerHTML =
+    '<span class="sheen"></span>'
+    + '<span class="dot" id="auroraDot" style="background:' + me.accent + ';color:' + me.accent + '"></span>'
+    + '<span class="aurora-name">' + escapeHtml(me.name) + "</span>"
+    + '<span class="aurora-state" id="auroraState">ready</span>'
+    + '<span class="aurora-with" id="auroraWith" hidden></span>';
+  rail.appendChild(badge);
 }
+
+/* "Calling Quill · Documents & PDFs…" — what the page says while a tool
+   runs. Without it a three-second pause is indistinguishable from a hang,
+   and the fact that more than one agent is at work is invisible. */
+const AgentWork = (() => {
+  let host = null;
+
+  /** Point the next steps at this reply's work area. */
+  function attach(el) { host = el; }
+
+  function show(rec) {
+    if (!host) return null;
+    const row = document.createElement("div");
+    row.className = "work-chip";
+    const ex = rec.agent && state.experts.find((e) => e.id === rec.agent);
+    const label = ex ? "Calling " + ex.name + " · " + ex.title : (rec.doing || "Working");
+    row.innerHTML = '<span class="work-spin"></span><span class="work-label">'
+      + escapeHtml(label) + "\u2026</span>";
+    if (ex) row.style.setProperty("--work-accent", ex.accent);
+    host.appendChild(row);
+    host.classList.add("on");
+    scrollDown();
+    return row;
+  }
+
+  function settle(row, rec) {
+    if (!row) return;
+    row.classList.add("done");
+    if (rec && rec.ok === false) row.classList.add("failed");
+    const spin = row.querySelector(".work-spin");
+    if (spin) spin.outerHTML = '<span class="work-tick">'
+      + (rec && rec.ok === false ? "!" : "\u2713") + "</span>";
+    const label = row.querySelector(".work-label");
+    if (label) {
+      // Past tense once it is done: "Called Quill", "Searched the web".
+      label.textContent = label.textContent.replace(/\u2026$/, "")
+        .replace(/^Calling /, "Called ")
+        + (rec && rec.ms ? "  " + (rec.ms / 1000).toFixed(1) + "s" : "");
+    }
+  }
+
+  function state_(label) {
+    const el = document.getElementById("auroraState");
+    if (el) el.textContent = label;
+  }
+
+  return { attach, show, settle, state: state_, clear() {} };
+})();
 
 /** Full-screen handover: the specialist's colour blooms out of the control
     that was pressed, the name lands, then it clears to the new ribbon. */
@@ -2931,40 +3224,37 @@ function playHandover(ex, origin) {
 }
 
 /** Paint the UI for an expert and cross-fade the ribbon to its spectrum. */
+/* Which specialist is leading the consultation.
+
+   Only Aurora is visible, so this no longer repaints the page, swaps the
+   voice or plays a full-screen handover. It records who is leading — the
+   server needs that back on the next turn, so a medical history is not
+   abandoned mid-way — and says so quietly under Aurora's name. */
 function applyExpert(id, opts) {
   const ex = state.experts.find((e) => e.id === id);
   if (!ex) return;
   const changed = state.expert !== id;
   state.expert = id;
-  const cap = $("expertCap"); if (cap) cap.textContent = ex.name;
+  const aurora = state.experts.find((e) => e.id === "allrounder") || ex;
+  const cap = $("expertCap"); if (cap) cap.textContent = aurora.name;
   const dot = $("expertDot");
-  if (dot) { dot.style.background = ex.accent; dot.style.color = ex.accent; }
+  if (dot) { dot.style.background = aurora.accent; dot.style.color = aurora.accent; }
   const menu = $("expertMenu");
   if (menu) [...menu.children].forEach((c) => c.classList.toggle("sel", c.dataset.id === id));
-  Viz.setPalette(ex.palette, !!(opts && opts.instant));
-  [...document.querySelectorAll("#expertRail .exp-chip")].forEach((c) => {
-    const on = c.dataset.id === id;
-    c.classList.toggle("on", on);
-    // Centre the active chip on a narrow rail. scrollIntoView is avoided
-    // because it also scrolls ancestors, which shifted the whole page.
-    if (on) {
-      const rail = c.parentElement;
-      if (rail && rail.scrollWidth > rail.clientWidth) {
-        const target = c.offsetLeft - (rail.clientWidth - c.offsetWidth) / 2;
-        rail.scrollTo({ left: Math.max(0, target),
-                        behavior: prefs.reduceMotion ? "auto" : "smooth" });
-      }
+  // The ribbon is Aurora's, always. First paint only; later calls leave it.
+  if (opts && opts.instant) Viz.setPalette(aurora.palette, true);
+  const with_ = document.getElementById("auroraWith");
+  if (with_) {
+    const leading = id !== "allrounder";
+    with_.hidden = !leading;
+    if (leading) {
+      with_.innerHTML = '<span class="with-dot" style="background:' + ex.accent + '"></span>'
+        + "with " + escapeHtml(ex.name) + " · " + escapeHtml(ex.title);
     }
-  });
-  if (changed && !(opts && opts.instant)) playHandover(ex, opts && opts.origin);
-  // The voice follows the specialist unless the user has picked one by hand.
-  if (!state.voiceLocked && ex.voice) {
-    state.voice = ex.voice;
-    if (settingsOpen) buildSettings();   // the sheet owns the voice UI now
   }
+  if (!state.voiceLocked && aurora.voice) state.voice = aurora.voice;
   // Rules are per specialist; a panel left open must not show stale ones.
   if (changed && !$("rulesPanel").classList.contains("hidden")) loadRules();
-  if (changed && !(opts && opts.silent)) toast(ex.name + " · " + ex.title, 2200);
 }
 
 /** Inline note in the thread when a question is transferred. */
@@ -2978,7 +3268,7 @@ function renderHandoff(id) {
   chip.innerHTML =
     '<span style="width:6px;height:6px;border-radius:999px;background:' + ex.accent +
     ';box-shadow:0 0 8px 1px ' + ex.accent + '"></span>' +
-    "HANDED TO " + ex.name.toUpperCase() + " · " + ex.title.toUpperCase();
+    escapeHtml(ex.name) + " · " + escapeHtml(ex.title) + " is helping";
   wrap.appendChild(chip);
   thread.appendChild(wrap);
   scrollDown();
@@ -4788,7 +5078,7 @@ const Dock = (() => {
   });
   document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) el("dock").classList.remove("theater"); });
 
-  return { handle, close, dismiss, player, answersPending, referenceStrip, showReferences, localCommand,
+  return { handle, close, dismiss, player, answersPending, referenceStrip, showReferences, localCommand, lightbox,
            mediaPlaying: () => Music.playing() || Cinema.playing(),
            duck: (on) => Music.duck(on),
            isOpen: () => document.body.classList.contains("dock-open") };
@@ -5587,6 +5877,12 @@ const Studio = (() => {
       img.src = b64;
     });
     sourceB64 = b64;
+    // Tell the server which picture the conversation is about, so "make a
+    // meme of this" — typed here or said in the chat — has one to act on.
+    fetch(API + "/api/media/remember", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: state.sessionId, image_base64: b64 }),
+    }).catch(() => {});
     sourceName = name || "Photo";
     mark = null; objects = [];
     Object.assign(xform, { rot: 0, flipH: false, flipV: false });
@@ -5919,7 +6215,33 @@ const Studio = (() => {
     }
     if (!source) { say("Load a photo first."); return; }
     box.value = "";
+    if (MAKE_RX.test(text)) { makeWithIris(text); return; }
     ask("analyze", text);
+  }
+
+  /* Memes, captions, crops: Iris's work, not the vision model's. The request
+     goes through the agent like any other turn — the planner chooses the
+     tool — and whatever Iris makes opens straight back in the canvas, so you
+     can keep editing it. */
+  const MAKE_RX = /\b(meme|caption|sticker|avatar|profile pic(?:ture)?|wallpaper|banner|thumbnail)\b|\bcrop (?:it |this )?(?:to|as|into)\b/i;
+  async function makeWithIris(text) {
+    busy(true, "Calling Iris · Images & Memes…");
+    try {
+      const res = await fetch(API + "/api/chat", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, session_id: state.sessionId, expert: state.expert }),
+      });
+      const d = await res.json();
+      const made = (d.files || []).find((f) => ["jpg", "png", "gif"].includes(f.kind));
+      if (made) {
+        const blob = await fetch(API + made.url + "?download=0").then((r) => r.blob());
+        await load(blob, made.name);
+      }
+      say(d.reply || (made ? "Done." : "That did not work."));
+      if (state.ttsEnabled && d.reply) speak(d.reply);
+    } catch (_) {
+      say("Could not reach Iris just now.");
+    } finally { busy(false); }
   }
 
   /* A file picker needs a real user gesture; a spoken command is not one, so

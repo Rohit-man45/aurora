@@ -44,7 +44,7 @@ from aurora.llm import (_types, bump_quota, candidate_models, friendly_error,
                         generate, is_retryable, pretty_model, quota_snapshot,
                         resolve_model, stream_model)
 from aurora.memory import extract_memories, maybe_consolidate, recall, touch_memories
-from aurora.planner import plan
+from aurora.planner import plan, plan_iter
 from aurora.prompt import build_system_instruction
 from aurora.router import consult_depth, expert_or_default, route_expert
 from aurora.skills.library import library_search, ordered_sources
@@ -54,6 +54,7 @@ from aurora.skills.references import (_last_topic, reference_subject,
 from aurora.skills.reminders import parse_reminder, reminder_add, say_when
 from aurora.skills.standing import (mine_standing_async, reexamine_standing,
                                     standing_alert, wants_reexamine)
+from aurora.skills.imaging import remember_image
 from aurora.skills.vision import decode_image
 from aurora.skills.web import gather_sources, wants_web
 from aurora.voice import spoken_text
@@ -118,6 +119,7 @@ class Context:
     # Filled when the model planned this turn rather than the guards.
     observations: List[Dict[str, Any]] = field(default_factory=list)
     view: Optional[Dict[str, Any]] = None
+    files: List[Dict[str, Any]] = field(default_factory=list)
     reminder: Optional[Dict[str, Any]] = None
     planned: Optional[Dict[str, Any]] = None
 
@@ -175,7 +177,7 @@ def perceive(body: Dict[str, Any], *, document: Optional[Dict[str, Any]] = None,
         return val if isinstance(val, str) else None
 
     auto = body.get("auto_route", True)
-    return Turn(
+    turn = Turn(
         text=str(body.get("text") or "").strip(),
         session_id=str(body.get("session_id") or "").strip() or uuid.uuid4().hex,
         image_b64=body.get("image_base64") or None,
@@ -185,6 +187,15 @@ def perceive(body: Dict[str, Any], *, document: Optional[Dict[str, Any]] = None,
         model_req=_str("model"),
         auto_route=str(auto).lower() not in ("false", "0", "no"),
     )
+    # A picture that arrives is what "make a meme of this" will mean on the
+    # next turn — or on this one. Remembered here so the tools never need
+    # the image passed through the model.
+    if turn.image_b64:
+        try:
+            remember_image(turn.session_id, decode_image(str(turn.image_b64)))
+        except Exception:
+            pass
+    return turn
 
 
 # --------------------------------------------------------------------------- #
@@ -299,15 +310,41 @@ _CHATTY = re.compile(r"^(hi|hey|hello|yes|no|yeah|nope|ok|okay|thanks|thank you|
                      r"sure|got it|cool|nice|bye|goodbye|good morning|good night)[.!]?$", re.I)
 
 
+# "Make a meme of this" arrives WITH the picture. Without this, any turn
+# carrying an image went straight to the vision model, which can describe a
+# cat beautifully and cannot put a caption on one.
+_MAKE = re.compile(
+    r"\b(meme|caption|gif|sticker|crop|resize|avatar|profile pic(?:ture)?|wallpaper|"
+    r"thumbnail|banner|pdf|document|report|write (?:it |this )?up|export)\b", re.I)
+
+
 def should_plan(turn: Turn) -> bool:
     """Whether to let the model choose tools for this turn.
 
-    Not a cleverness gate — a latency one. An image turn is answered by a
-    vision model that has the picture, and "thanks" needs no plan; paying
-    ~600ms to be told that is the one case where a planner is pure cost."""
-    if not PLANNER or not turn.text or turn.has_image or turn.document is not None:
+    Not a cleverness gate — a latency one. A plain image question is answered
+    by a vision model that has the picture, and "thanks" needs no plan;
+    paying ~600ms to be told that is the one case where a planner is pure
+    cost. But an image that comes with "make a meme" is a job for Iris, and
+    a document that comes with "turn this into a PDF" is one for Quill."""
+    if not PLANNER or not turn.text:
         return False
+    if turn.has_image or turn.document is not None:
+        return bool(_MAKE.search(turn.text))
     return not _CHATTY.match(turn.text.strip())
+
+
+def _absorb_plan(ctx: Context, got: Any) -> None:
+    """File what the planner gathered into the turn's context."""
+    ctx.observations = got.observations
+    ctx.sources = got.sources
+    ctx.view = got.view
+    ctx.files = got.files
+    ctx.planned = {"model": got.model, "steps": got.steps,
+                   "calls": got.calls, "stopped": got.stopped}
+    if got.references:
+        ctx.references = _done_future(got.references)
+    ctx.reminder = next((o["result"] for o in got.observations
+                         if o["tool"] == "set_reminder" and o["result"].get("ok")), None)
 
 
 def _done_future(value: Any) -> cf.Future:
@@ -318,14 +355,52 @@ def _done_future(value: Any) -> cf.Future:
     return fut
 
 
+# How much of an attached document the planner sees. Enough to write a
+# summary or a report from; not so much that a 200-page PDF crowds out the
+# instruction it came with.
+PLAN_DOC_CHARS = 8000
+
+
+def _plan_request(turn: Turn) -> str:
+    """What the planning model is asked. An attached document travels with
+    the words, because "turn this into a one-page summary" is unanswerable
+    by a model that has only been shown the word "this"."""
+    doc = turn.document or {}
+    body = (doc.get("text") or "").strip()
+    if not body:
+        return turn.text
+    cut = body[:PLAN_DOC_CHARS]
+    more = "" if len(body) <= PLAN_DOC_CHARS else f"\n[… {len(body) - PLAN_DOC_CHARS} more characters]"
+    return (f"{turn.text}\n\n--- ATTACHED: {turn.doc_name} ---\n{cut}{more}\n"
+            f"--- END ---")
+
+
 def plan_turn(turn: Turn, plan_: Plan, trace: Trace):
-    """Run the planning loop, writing each tool call to the trace as it lands."""
-    history = [{"role": "user" if r["role"] == "user" else "assistant",
-                "content": (r["content"] or "")[:400]}
-               for r in fetch_history(turn.session_id, 4)]
-    return plan(turn.text, expert=plan_.expert, session_id=turn.session_id,
-                history=history,
+    """Run the planning loop to completion, tracing each call."""
+    return plan(_plan_request(turn), expert=plan_.expert, session_id=turn.session_id,
+                history=_plan_history(turn),
                 on_step=lambda rec: trace.step("tool", **rec))
+
+
+def plan_turn_iter(turn: Turn, plan_: Plan, trace: Trace):
+    """The same loop as a generator: yields each tool call as it lands so the
+    page can say what is being waited on, and returns the PlanResult."""
+    steps = plan_iter(_plan_request(turn), expert=plan_.expert, session_id=turn.session_id,
+                      history=_plan_history(turn))
+    while True:
+        try:
+            record = next(steps)
+        except StopIteration as stop:
+            return stop.value
+        if record.get("stage") == "done":
+            trace.step("tool", **{k: v for k, v in record.items() if k != "stage"})
+        yield record
+
+
+def _plan_history(turn: Turn) -> List[Dict[str, str]]:
+    return [{"role": "user" if r["role"] == "user" else "assistant",
+             "content": (r["content"] or "")[:400]}
+            for r in fetch_history(turn.session_id, 4)]
 
 
 # --------------------------------------------------------------------------- #
@@ -347,18 +422,7 @@ def retrieve(turn: Turn, plan: Plan, trace: Trace, *, with_references: bool) -> 
     if should_plan(turn):
         # The model decides what this turn needs, calls the tools itself, and
         # the results land in the same fields the guards would have filled.
-        got = plan_turn(turn, plan, trace)
-        ctx.observations = got.observations
-        ctx.sources = got.sources
-        ctx.view = got.view
-        ctx.planned = {"model": got.model, "steps": got.steps,
-                       "calls": got.calls, "stopped": got.stopped}
-        if got.references:
-            ctx.references = _done_future(got.references)
-        # A reminder the planner set is the same event as one the shortcut
-        # sets, so the page refreshes its list either way.
-        ctx.reminder = next((o["result"] for o in got.observations
-                             if o["tool"] == "set_reminder" and o["result"].get("ok")), None)
+        _absorb_plan(ctx, plan_turn(turn, plan, trace))
         searched = "planner"
     else:
         ctx.sources = library_search(turn.text) if turn.text else []
@@ -561,6 +625,7 @@ def respond(turn: Turn) -> Dict[str, Any]:
         "withdrawn": ctx.withdrawn,
         "sources": _sources_payload(ctx.sources),
         "view": ctx.view,
+        "files": ctx.files or None,
         "reminder": ctx.reminder,
         "planned": ctx.planned,
         "document": ({"name": turn.doc_name, "kind": turn.document["kind"],
@@ -595,19 +660,9 @@ def stream(turn: Turn) -> Iterator[Tuple[str, Dict[str, Any]]]:
         return
 
     plan = route(turn, trace)
-    ctx = retrieve(turn, plan, trace, with_references=True)
-    system_instruction, contents, temperature = compose(turn, plan, ctx, trace)
 
-    signal = learn_from_turn(turn.session_id, plan.expert, turn.text,
-                             [r["id"] for r in ctx.rules])
-    mine_memories_async(turn.session_id, plan.expert)
-
-    started = time.perf_counter()
-    acc: List[str] = []
-    usage = {"prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-
-    # The client needs the expert up front so the ribbon can begin its colour
-    # transition while the first tokens are still arriving.
+    # Sent before anything is retrieved, so the page can raise the reply
+    # bubble and start its colour transition while tools are still running.
     yield "start", {
         "session_id": turn.session_id, "model": plan.model,
         "model_label": pretty_model(plan.model),
@@ -617,6 +672,48 @@ def stream(turn: Turn) -> Iterator[Tuple[str, Dict[str, Any]]]:
         "accent": EXPERTS[plan.expert]["accent"],
         "handoff": plan.handoff,
     }
+
+    # Retrieval, reporting each tool call as it lands: "Consulting Forge…",
+    # "Writing the document…". Three silent seconds reads as a broken page.
+    ctx = Context(rules=fetch_rules(plan.expert, active_only=True))
+    if should_plan(turn):
+        ctx.memories = recall(plan.expert, turn.text) if turn.text else []
+        steps = plan_turn_iter(turn, plan, trace)
+        while True:
+            try:
+                record = next(steps)
+            except StopIteration as stop:
+                got = stop.value
+                break
+            yield "tool", record
+        _absorb_plan(ctx, got)
+        # Pictures beside an answer about a thing are presentation, not a
+        # decision: they keep their own guard rather than waiting for the
+        # planner to think of them. When planning took over retrieval,
+        # "who is hanuman" quietly stopped showing any.
+        if ctx.references is None and not turn.has_image and wants_references(turn.text):
+            ctx.references = cf.ThreadPoolExecutor(max_workers=1).submit(
+                references_for, reference_subject(turn.text) or turn.text)
+        ctx.withdrawn = (reexamine_standing(turn.text, plan.expert)
+                         if (turn.text and wants_reexamine(turn.text)) else [])
+        touch_memories([m["id"] for m in ctx.memories])
+        trace.step("retrieve", rules=len(ctx.rules), memories=len(ctx.memories),
+                   searched="planner", sources=len(ctx.sources),
+                   withdrawn=len(ctx.withdrawn),
+                   references=ctx.references is not None,
+                   tools=[c["tool"] for c in got.calls] or None)
+    else:
+        ctx = retrieve(turn, plan, trace, with_references=True)
+
+    system_instruction, contents, temperature = compose(turn, plan, ctx, trace)
+
+    signal = learn_from_turn(turn.session_id, plan.expert, turn.text,
+                             [r["id"] for r in ctx.rules])
+    mine_memories_async(turn.session_id, plan.expert)
+
+    started = time.perf_counter()
+    acc: List[str] = []
+    usage = {"prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0}
 
     # A withdrawal is emitted as real deltas so it renders and speaks like any
     # other text — verbatim, never paraphrased by a model.
@@ -705,6 +802,7 @@ def stream(turn: Turn) -> Iterator[Tuple[str, Dict[str, Any]]]:
         "references": references,
         "sources": _sources_payload(ctx.sources),
         "view": ctx.view,
+        "files": ctx.files or None,
         "reminder": ctx.reminder,
         "planned": ctx.planned,
         "trace": trace.as_dict(),

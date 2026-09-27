@@ -197,9 +197,33 @@ goes well, and decay out of the active set when they do not. The active set
 is capped — an agent carrying forty rules into every prompt is not learning,
 it is accumulating.
 
+### `skills/authoring.py` and `skills/imaging.py` — the makers
+
+Quill and Iris are the only agents that produce *files*. Both are local:
+fpdf2 and python-docx for documents, pypdf for page edits, Pillow for memes,
+crops and GIFs. A made file goes into a bounded temp store that sweeps
+itself and is served at `/api/files/{id}` — an artefact of a conversation,
+not a filing cabinet.
+
+Markdown is the interchange format: the model writes headings, paragraphs,
+bullets and tables, and one renderer turns the same content into PDF, Word
+or Markdown. Two details worth knowing:
+
+- **Nothing becomes a "?" on the page.** Core PDF fonts are Latin-1; a
+  non-breaking hyphen used to print as "Water Cycle for 10?Year?Olds". Text
+  is swapped, then decomposed, then dropped — in that order.
+- **The reply describes the file that exists.** The tool result carries
+  what the document actually contains (sections, tables, no images), after
+  an early reply called a text-only PDF "illustrated".
+
+Iris never invents an image from a description — there is no model here
+that can, and promising it would be found out in one turn. She works from
+the picture the conversation already has, which the server remembers when
+it arrives (a camera frame, an upload, whatever is open in the Studio).
+
 ### `tools.py` — the contract with the model
 
-Ten tools, each a JSON schema the model sees and a Python function it does
+Fourteen tools, each a JSON schema the model sees and a Python function it does
 not. Three rules hold here and they are what make a tool loop safe to run:
 the schema is the whole interface (no session ids, no handles — those are
 bound by the dispatcher from trusted state); a tool never raises into the
@@ -297,7 +321,7 @@ never text the agent read on a page.
 
 Two different questions, kept apart on purpose.
 
-**Tests** ask *does the machinery work* — 100 of them, no network, ~5s:
+**Tests** ask *does the machinery work* — 148 of them, no network, ~3s:
 
 ```bash
 .venv/bin/python -m pytest -q
@@ -331,12 +355,12 @@ moves when a prompt changes and no code did.
 ```
 
 ```
-ROUTING       23/23   100%      which specialist takes this turn
+ROUTING       26/26   100%      which specialist takes this turn
 DISPATCH      10/10   100%      one plain request, or does it need a plan
 GROUNDING     13/13   100%      web, documents, reference images — or none
 TIMES           6/6   100%      what "tonight at nine" resolves to
-TOOLS (live)  12/12   100%      which tools the planning model reaches for
-TOTAL         64/64   100%
+TOOLS (live)  17/17   100%      which tools the planning model reaches for
+TOTAL         72/72   100%
 ```
 
 The offline sections are deterministic and run in about a second. The live

@@ -131,3 +131,25 @@ def test_a_planned_turn_carries_its_tool_results_into_the_answer(monkeypatch):
     assert out["planned"]["steps"] == 1
     retrieve = [s for s in out["trace"]["steps"] if s["phase"] == "retrieve"][0]
     assert retrieve["searched"] == "planner" and retrieve["tools"] == ["show_in_page"]
+
+
+def test_a_planned_turn_still_gets_reference_pictures(monkeypatch):
+    """Pictures beside 'who is hanuman' must not depend on the planner
+    deciding to fetch them — when planning took over retrieval, they
+    silently stopped appearing."""
+    from aurora.planner import PlanResult
+
+    monkeypatch.setattr(agent, "should_plan", lambda turn: True)
+
+    def fake_iter(turn, plan_, trace):
+        return PlanResult()
+        yield                                   # a generator that returns at once
+    monkeypatch.setattr(agent, "plan_turn_iter", fake_iter)
+    monkeypatch.setattr(agent, "references_for",
+                        lambda q: {"subject": "Hanuman", "images": [{"thumb": "x"}], "links": []})
+    monkeypatch.setattr(agent, "candidate_models", lambda *a, **k: ["test:model"])
+    monkeypatch.setattr(agent, "stream_model", lambda *a, **k: iter([("Answer.", None)]))
+
+    events = dict(agent.stream(agent.perceive({"text": "who is hanuman",
+                                               "session_id": "t-refs"})))
+    assert events["done"]["references"]["subject"] == "Hanuman"

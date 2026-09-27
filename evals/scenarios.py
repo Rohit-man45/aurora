@@ -42,6 +42,7 @@ class Case:
     tools: Optional[List[str]] = None
     forbid_tools: List[str] = field(default_factory=list)
     agent: str = "allrounder"
+    image: bool = False            # a picture is already in this conversation
     why: str = ""
 
 
@@ -83,6 +84,11 @@ ROUTING = [
          why="the floor blocked an explicit change of subject"),
     Case("different question — how do i explain this to my son",
          expert="teacher", current="health", depth=2),
+    # Quill and Iris are reached through tools; they never take a turn over.
+    Case("make me a pdf of my packing list", expert="allrounder",
+         why="'pdf' scored 5 and handed the whole session to the document writer"),
+    Case("make a meme of this", expert="allrounder"),
+    Case("crop this to a square for my profile picture", expert="allrounder"),
 ]
 
 # ── dispatch: shortcut or plan ─────────────────────────────────────────────
@@ -157,6 +163,18 @@ TOOLS = [
     Case("play some focus music", agent="teacher", tools=["show_in_page"]),
     Case("i can't sleep", agent="mindful", tools=[],
          why="a mindfulness opening is a conversation, not a lookup"),
+    # The makers. Quill and Iris are reached by tool, from any agent.
+    Case("write me a one page pdf explaining the water cycle for a 10 year old",
+         tools=["make_document"]),
+    Case("make a printable worksheet on fractions as a pdf", agent="teacher",
+         tools=["make_document"],
+         why="Kepler was not offered make_document, guessed its schema, and the PDF was never written"),
+    Case("give me that as a word document: 3 tips for better sleep", agent="mindful",
+         tools=["make_document"]),
+    Case("make a meme of this — top 'monday', bottom 'again'", tools=["make_meme"],
+         image=True),
+    Case("crop this into a square for my profile picture", tools=["reshape_image"],
+         image=True),
 ]
 
 ALL = {"routing": ROUTING, "dispatch": DISPATCH, "grounding": GROUNDING,

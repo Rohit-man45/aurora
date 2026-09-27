@@ -11,7 +11,7 @@ import re
 from typing import Dict, Optional, Tuple
 
 from aurora.db import _conn, _db_lock
-from aurora.experts import DEFAULT_EXPERT, EXPERTS
+from aurora.experts import MAKERS, DEFAULT_EXPERT, EXPERTS
 
 
 # A challenger must beat the incumbent by this margin to take over, which stops
@@ -102,6 +102,8 @@ def score_experts(text: str) -> Dict[str, float]:
     words = max(1, len(low.split()))
     scores: Dict[str, float] = {}
     for eid, ex in EXPERTS.items():
+        if eid in MAKERS:
+            continue                  # reached through tools, never by routing
         total = 0.0
         for term, weight in ex["terms"].items():
             if term in low:

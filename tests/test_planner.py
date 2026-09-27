@@ -203,3 +203,26 @@ def test_compound_requests_go_to_the_planner(text, shortcut, monkeypatch):
     monkeypatch.setattr(agent, "PLANNER", True)
     turn = agent.Turn(text=text, session_id="compound")
     assert (agent.shortcut(turn, agent.Trace()) is not None) is shortcut
+
+
+@pytest.mark.parametrize("text,image,expected", [
+    # An image that arrives WITH a making request is Iris's job…
+    ("make a meme of this", True, True),
+    ("crop this to a square", True, True),
+    # …but a question about a picture is the vision model's.
+    ("what is in this picture", True, False),
+])
+def test_image_turns_plan_only_when_something_is_to_be_made(text, image, expected, monkeypatch):
+    from aurora import agent
+    monkeypatch.setattr(agent, "PLANNER", True)
+    turn = agent.Turn(text=text, image_b64="x" if image else None, session_id="s")
+    assert agent.should_plan(turn) is expected
+
+
+def test_start_is_announced_before_the_tool_runs(fake_model):
+    """'Calling Quill…' is only useful while Quill is still writing."""
+    fake_model([[("current_time", {})], []])
+    records = list(planner.plan_iter("what time is it", expert="allrounder",
+                                     session_id="stages"))
+    assert [r["stage"] for r in records] == ["start", "done"]
+    assert records[0]["doing"] == "Checking the time"

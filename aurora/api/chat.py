@@ -18,7 +18,9 @@ from fastapi.responses import StreamingResponse
 from aurora import agent
 from aurora.config import EDGE_VOICE, OPENAI_VOICE
 from aurora.schemas import TTSRequest
+from aurora.skills.authoring import remember_pdf
 from aurora.skills.documents import process_document
+from aurora.skills.imaging import remember_image
 from aurora.voice import (speakable, stream_edge, synth_edge, synth_openai,
                           tts_engine)
 
@@ -42,7 +44,13 @@ async def _read_turn(request: Request) -> agent.Turn:
         document = doc_name = None
         if upload is not None and hasattr(upload, "read"):
             doc_name = getattr(upload, "filename", None) or "document"
-            document = process_document(doc_name, await upload.read())
+            raw = await upload.read()
+            document = process_document(doc_name, raw)
+            # Kept so "drop page 3" or "rotate it" has something to act on.
+            if doc_name.lower().endswith(".pdf") and body.get("session_id"):
+                remember_pdf(str(body["session_id"]), raw)
+            elif (document or {}).get("kind") == "image" and body.get("session_id"):
+                remember_image(str(body["session_id"]), raw)
         return agent.perceive(body, document=document, doc_name=doc_name)
 
     try:
