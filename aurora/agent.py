@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any, Deque, Dict, Iterator, List, Optional, Tuple
 
 from aurora.config import HISTORY_WINDOW
-from aurora.db import ensure_session, fetch_history, log_turn
+from aurora import db
 from aurora.experts import EXPERTS
 from aurora.learning import (detect_signal, fetch_rules, mark_used,
                              record_signal, reinforce)
@@ -249,9 +249,9 @@ def shortcut(turn: Turn, trace: Trace) -> Optional[Dict[str, Any]]:
 
 
 def _log(turn: Turn, expert: str, reply: str) -> None:
-    ensure_session(turn.session_id, turn.text)
-    log_turn(turn.session_id, "user", turn.text, False, expert=expert)
-    log_turn(turn.session_id, "model", reply, False, expert=expert)
+    db.sessions.ensure(turn.session_id, turn.text)
+    db.sessions.log_turn(turn.session_id, "user", turn.text, False, expert=expert)
+    db.sessions.log_turn(turn.session_id, "model", reply, False, expert=expert)
 
 
 def _skill_reply(turn: Turn, eid: str, line: str, trace: Trace,
@@ -401,7 +401,7 @@ def plan_turn_iter(turn: Turn, plan_: Plan, trace: Trace):
 def _plan_history(turn: Turn) -> List[Dict[str, str]]:
     return [{"role": "user" if r["role"] == "user" else "assistant",
              "content": (r["content"] or "")[:400]}
-            for r in fetch_history(turn.session_id, 4)]
+            for r in db.sessions.history(turn.session_id, 4)]
 
 
 # --------------------------------------------------------------------------- #
@@ -465,7 +465,7 @@ def compose(turn: Turn, plan: Plan, ctx: Context, trace: Trace) -> Tuple[str, Li
         withdrawn=ctx.withdrawn, observations=ctx.observations)
 
     messages: List[Dict[str, Any]] = []
-    for row in fetch_history(turn.session_id, HISTORY_WINDOW):
+    for row in db.sessions.history(turn.session_id, HISTORY_WINDOW):
         text = (row["content"] or "").strip()
         if text:
             messages.append(llm.user(text) if row["role"] == "user" else llm.assistant(text))
@@ -506,7 +506,7 @@ def mine_memories_async(session_id: str, expert: str) -> None:
     few turns so extraction never dominates the request budget."""
     def run():
         try:
-            rows = fetch_history(session_id, 8)
+            rows = db.sessions.history(session_id, 8)
             if len(rows) < 2:
                 return
             seen = len(rows)
@@ -523,7 +523,7 @@ def learn_from_turn(session_id: str, expert: str, text: str,
                     rule_ids: List[int]) -> Optional[str]:
     """Read the user's reaction to the previous answer, adjust the rules that
     were active for it, and bank the evidence. Runs on every turn, costs nothing."""
-    prev = fetch_history(session_id, 4)
+    prev = db.sessions.history(session_id, 4)
     prev_user = next((r["content"] for r in reversed(prev) if r["role"] == "user"), "")
     prev_ai = next((r["content"] for r in reversed(prev) if r["role"] == "model"), "")
     if not prev_ai:
@@ -549,12 +549,12 @@ def learn(turn: Turn, plan: Plan, ctx: Context, reply: str, trace: Trace,
           *, signal: Optional[str]) -> None:
     """Write the turn down, then mine it — in that order, so the miner sees
     the exchange it is mining."""
-    ensure_session(turn.session_id, turn.label)
-    log_turn(turn.session_id, "user", turn.label, turn.has_image,
+    db.sessions.ensure(turn.session_id, turn.label)
+    db.sessions.log_turn(turn.session_id, "user", turn.label, turn.has_image,
              file_name=turn.doc_name,
              file_kind=turn.document["kind"] if turn.document else None,
              expert=plan.expert)
-    log_turn(turn.session_id, "model", reply, False, expert=plan.expert)
+    db.sessions.log_turn(turn.session_id, "model", reply, False, expert=plan.expert)
     mine_memories_async(turn.session_id, plan.expert)
     mine_standing_async(turn.session_id, plan.expert)
     trace.step("learn", signal=signal, logged=True)

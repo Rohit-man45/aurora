@@ -7,10 +7,9 @@ reinforced while the rest decay out of the active set."""
 from __future__ import annotations
 
 import re
-import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
-from aurora.db import _conn, _db_lock
+from aurora import db
 from aurora.experts import DEFAULT_EXPERT
 
 
@@ -21,9 +20,6 @@ REFLECTION_PROMPT = (
 )
 
 
-RULE_FIELDS = ("id, category, rule_text, expert, confidence, hits, misses, "
-               "uses, source, last_used, created_at")
-
 # Only the strongest rules are injected. An unbounded rulebook grows the prompt
 # on every turn, slows the reply and buries the rules that actually matter.
 ACTIVE_RULE_LIMIT = 8
@@ -31,30 +27,17 @@ CONSOLIDATE_AFTER = 3          # unconsumed signals before a review is triggered
 RULE_FLOOR = 0.18              # below this a rule is retired
 
 
-def fetch_rules(expert: Optional[str] = None, active_only: bool = False) -> List[sqlite3.Row]:
-    """Rules for one expert, or every rule when expert is None.
+def fetch_rules(expert: Optional[str] = None, active_only: bool = False) -> List[Dict[str, Any]]:
+    """Rules for one expert (or every rule when expert is None). With
+    active_only, just the strongest few that go into the prompt.
 
-    Each specialist keeps its own lesson book — a correction taught to the
-    coach should not change how the health expert phrases a lab result."""
-    with _db_lock:
-        if expert is None:
-            return _conn.execute(
-                f"SELECT {RULE_FIELDS} FROM agent_rules "
-                "ORDER BY COALESCE(confidence,0.55) DESC, id ASC"
-            ).fetchall()
-        if active_only:
-            return _conn.execute(
-                f"SELECT {RULE_FIELDS} FROM agent_rules "
-                "WHERE COALESCE(expert,'allrounder') = ? AND COALESCE(confidence,0.55) >= ? "
-                "ORDER BY COALESCE(confidence,0.55) DESC, id ASC LIMIT ?",
-                (expert, RULE_FLOOR, ACTIVE_RULE_LIMIT),
-            ).fetchall()
-        return _conn.execute(
-            f"SELECT {RULE_FIELDS} FROM agent_rules "
-            "WHERE COALESCE(expert,'allrounder') = ? "
-            "ORDER BY COALESCE(confidence,0.55) DESC, id ASC",
-            (expert,),
-        ).fetchall()
+    Each specialist keeps its own rules: a correction taught to the fitness
+    coach should not change how the health expert talks."""
+    if expert is None:
+        return db.rules.all_rules()
+    if active_only:
+        return db.rules.strongest(expert, RULE_FLOOR, ACTIVE_RULE_LIMIT)
+    return db.rules.for_expert(expert)
 
 
 # --------------------------------------------------------------------------- #
@@ -109,112 +92,36 @@ def detect_signal(user_text: str, prev_user: str, prev_ai: str) -> Optional[Tupl
 
 def record_signal(session_id: str, expert: str, kind: str, weight: float,
                   user_text: str, ai_text: str) -> None:
-    with _db_lock:
-        _conn.execute(
-            "INSERT INTO learning_signals "
-            "(session_id, expert, kind, weight, user_text, ai_text) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (session_id, expert, kind, weight, (user_text or "")[:600], (ai_text or "")[:900]),
-        )
-        _conn.commit()
+    db.rules.add_signal(session_id, expert, kind, weight, user_text, ai_text)
 
 
 def reinforce(expert: str, rule_ids: List[int], positive: bool, weight: float = 1.0) -> None:
-    """Credit assignment: rules that were in the prompt when the user reacted
-    move toward or away from confidence. Free, and it runs every turn."""
-    if not rule_ids:
-        return
+    """The rules that were in the prompt when the person reacted move towards
+    or away from confidence. Rules that sink below the floor are retired."""
     delta = (0.06 if positive else -0.11) * weight
-    marks = ",".join("?" for _ in rule_ids)
-    with _db_lock:
-        _conn.execute(
-            f"UPDATE agent_rules SET "
-            f"  confidence = MAX(0.0, MIN(1.0, COALESCE(confidence,0.55) + ?)), "
-            f"  hits   = hits   + ?, "
-            f"  misses = misses + ? "
-            f"WHERE id IN ({marks})",
-            [delta, 1 if positive else 0, 0 if positive else 1, *rule_ids],
-        )
-        _conn.execute(
-            f"DELETE FROM agent_rules WHERE id IN ({marks}) AND confidence < ?",
-            [*rule_ids, RULE_FLOOR],
-        )
-        _conn.commit()
+    db.rules.adjust(rule_ids, delta, helped=positive, floor=RULE_FLOOR)
 
 
 def mark_used(rule_ids: List[int]) -> None:
-    if not rule_ids:
-        return
-    marks = ",".join("?" for _ in rule_ids)
-    with _db_lock:
-        _conn.execute(
-            f"UPDATE agent_rules SET uses = uses + 1, last_used = CURRENT_TIMESTAMP "
-            f"WHERE id IN ({marks})", rule_ids)
-        _conn.commit()
+    db.rules.mark_used(rule_ids)
 
 
-def open_signals(expert: str) -> List[sqlite3.Row]:
-    with _db_lock:
-        return _conn.execute(
-            "SELECT id, kind, weight, user_text, ai_text FROM learning_signals "
-            "WHERE expert = ? AND consumed = 0 ORDER BY id ASC LIMIT 40",
-            (expert,),
-        ).fetchall()
+def open_signals(expert: str) -> List[Dict[str, Any]]:
+    return db.rules.open_signals(expert)
 
 
 def consume_signals(ids: List[int]) -> None:
-    if not ids:
-        return
-    marks = ",".join("?" for _ in ids)
-    with _db_lock:
-        _conn.execute(
-            f"UPDATE learning_signals SET consumed = 1 WHERE id IN ({marks})", ids)
-        _conn.commit()
+    db.rules.consume_signals(ids)
 
 
 def replace_rules(expert: str, rules: List[Dict[str, Any]]) -> int:
-    """Swap in a consolidated rulebook, preserving the stats of rules that
-    survived the review so their history is not reset."""
-    with _db_lock:
-        existing = _conn.execute(
-            "SELECT id, rule_text, hits, misses, uses FROM agent_rules "
-            "WHERE COALESCE(expert,'allrounder') = ?", (expert,)).fetchall()
-        prior = {r["rule_text"].strip().lower(): r for r in existing}
-        _conn.execute("DELETE FROM agent_rules WHERE COALESCE(expert,'allrounder') = ?",
-                      (expert,))
-        kept = 0
-        for r in rules[:ACTIVE_RULE_LIMIT + 4]:
-            text = str(r.get("text", "")).strip()
-            if not text:
-                continue
-            conf = float(r.get("confidence", 0.6))
-            conf = max(0.05, min(1.0, conf))
-            old = prior.get(text.lower())
-            _conn.execute(
-                "INSERT INTO agent_rules "
-                "(category, rule_text, expert, confidence, hits, misses, uses, source) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                ("learned", text, expert, conf,
-                 old["hits"] if old else 0, old["misses"] if old else 0,
-                 old["uses"] if old else 0, "consolidated"),
-            )
-            kept += 1
-        _conn.commit()
-    return kept
+    """Swap in a reviewed rulebook (at most a few more than the active limit)."""
+    return db.rules.replace_for_expert(expert, rules, limit=ACTIVE_RULE_LIMIT + 4)
 
 
 def insert_rule(category: str, rule_text: str, expert: str = DEFAULT_EXPERT) -> int:
-    with _db_lock:
-        cur = _conn.execute(
-            "INSERT INTO agent_rules (category, rule_text, expert) VALUES (?, ?, ?)",
-            (category, rule_text, expert),
-        )
-        _conn.commit()
-        return int(cur.lastrowid)
+    return db.rules.add(category, rule_text, expert)
 
 
 def delete_rule(rule_id: int) -> int:
-    with _db_lock:
-        cur = _conn.execute("DELETE FROM agent_rules WHERE id = ?", (rule_id,))
-        _conn.commit()
-        return cur.rowcount
+    return db.rules.delete(rule_id)

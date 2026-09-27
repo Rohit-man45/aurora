@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Dict, Optional, Tuple
 
-from aurora.db import _conn, _db_lock
+from aurora import db
 from aurora.experts import MAKERS, DEFAULT_EXPERT, EXPERTS
 
 
@@ -177,13 +177,9 @@ def consult_depth(session_id: str, expert: str) -> int:
     handover starts the new expert's investment from zero."""
     if not session_id:
         return 0
-    with _db_lock:
-        rows = _conn.execute(
-            "SELECT expert FROM conversation_history WHERE session_id = ? AND role = 'user' "
-            "ORDER BY id DESC LIMIT 12", (session_id,)).fetchall()
     depth = 0
-    for r in rows:
-        if r["expert"] != expert:
+    for who in db.sessions.recent_experts(session_id):
+        if who != expert:
             break
         depth += 1
     return depth

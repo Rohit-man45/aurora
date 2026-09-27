@@ -9,7 +9,7 @@ import datetime as dt
 import re
 from typing import Any, Dict, List, Optional
 
-from aurora.db import _conn, _db_lock
+from aurora import db
 from aurora.experts import DEFAULT_EXPERT
 from aurora.router import expert_or_default
 
@@ -157,47 +157,25 @@ def parse_reminder(text: str, now: Optional[dt.datetime] = None
 
 def reminder_add(subject: str, due_at: str, expert: str = DEFAULT_EXPERT,
                  session_id: str = "") -> Dict[str, Any]:
-    with _db_lock:
-        cur = _conn.execute(
-            "INSERT INTO reminders (subject, due_at, expert, session_id) "
-            "VALUES (?, ?, ?, ?)",
-            (subject[:200], due_at, expert_or_default(expert), session_id or ""))
-        _conn.commit()
-        rid = int(cur.lastrowid)
-    return {"id": rid, "subject": subject[:200], "due_at": due_at,
-            "expert": expert_or_default(expert)}
+    subject, expert = subject[:200], expert_or_default(expert)
+    reminder_id = db.reminders.add(subject, due_at, expert, session_id or "")
+    return {"id": reminder_id, "subject": subject, "due_at": due_at, "expert": expert}
 
 
 def reminder_list(include_done: bool = False) -> List[Dict[str, Any]]:
-    sql = ("SELECT id, subject, due_at, expert, session_id, done, created_at "
-           "FROM reminders")
-    if not include_done:
-        sql += " WHERE done = 0"
-    sql += " ORDER BY due_at ASC"
-    with _db_lock:
-        rows = _conn.execute(sql).fetchall()
-    return [dict(r) for r in rows]
+    return db.reminders.list_all(include_done)
 
 
 def reminders_due(now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
     stamp = (now or dt.datetime.now()).replace(microsecond=0).isoformat(sep=" ")
-    with _db_lock:
-        rows = _conn.execute(
-            "SELECT id, subject, due_at, expert, session_id FROM reminders "
-            "WHERE done = 0 AND due_at <= ? ORDER BY due_at ASC", (stamp,)
-        ).fetchall()
-    return [dict(r) for r in rows]
+    return db.reminders.due(stamp)
 
 
 def reminder_done(rid: Optional[int] = None) -> int:
-    with _db_lock:
-        if rid is None:
-            n = _conn.execute("UPDATE reminders SET done = 1 WHERE done = 0").rowcount
-        else:
-            n = _conn.execute("UPDATE reminders SET done = 1 WHERE id = ?",
-                              (rid,)).rowcount
-        _conn.commit()
-    return int(n)
+    """Mark one reminder done, or every open one. Returns how many changed."""
+    if rid is None:
+        return db.reminders.mark_all_done()
+    return db.reminders.mark_done(rid)
 
 
 def say_when(due_at: str, now: Optional[dt.datetime] = None) -> str:

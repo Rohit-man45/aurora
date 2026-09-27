@@ -6,7 +6,6 @@ protocol + what is remembered + what was just withdrawn + retrieved sources
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Any, Dict, List, Optional
 
 from aurora.experts import CONSULT_FRAME, DEFAULT_EXPERT, EXPERTS, PROTOCOLS
@@ -37,8 +36,8 @@ DOC_GROUNDING = (
 
 
 def build_system_instruction(
-    rules: List[sqlite3.Row], has_image: bool = False, has_doc: bool = False,
-    expert: str = DEFAULT_EXPERT, memories: Optional[List[sqlite3.Row]] = None,
+    rules: List[Dict[str, Any]], has_image: bool = False, has_doc: bool = False,
+    expert: str = DEFAULT_EXPERT, memories: Optional[List[Dict[str, Any]]] = None,
     sources: Optional[List[Dict[str, Any]]] = None,
     withdrawn: Optional[List[Dict[str, Any]]] = None,
     observations: Optional[List[Dict[str, Any]]] = None,

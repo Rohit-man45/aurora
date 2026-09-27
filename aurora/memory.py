@@ -9,11 +9,10 @@ from __future__ import annotations
 
 import json
 import math
-import sqlite3
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
-from aurora.db import _conn, _db_lock
+from aurora import db
 from aurora.experts import EXPERTS
 from aurora.learning import (
     ACTIVE_RULE_LIMIT,
@@ -109,13 +108,9 @@ def lexical_score(query: str, text: str) -> float:
 
 
 def neighbours(expert: str, vec: Optional[List[float]], text: str,
-               limit: int = 4) -> List[Tuple[float, sqlite3.Row]]:
-    with _db_lock:
-        rows = _conn.execute(
-            "SELECT id, text, embedding, confidence FROM memories "
-            "WHERE expert = ? AND superseded_by IS NULL", (expert,)).fetchall()
+               limit: int = 4) -> List[Tuple[float, Dict[str, Any]]]:
     scored = []
-    for r in rows:
+    for r in db.memories.live(expert):
         sim = cosine(vec, unpack_vec(r["embedding"])) if vec else \
               lexical_score(text, r["text"])
         if sim >= MEM_RELATED:
@@ -136,21 +131,10 @@ def remember(expert: str, kind: str, text: str, source: str = "auto") -> Optiona
     # Only a literal repeat can be resolved without judgement.
     for sim, r in near:
         if _norm(r["text"]) == _norm(text):
-            with _db_lock:
-                _conn.execute(
-                    "UPDATE memories SET confidence = MIN(1.0, confidence + 0.08), "
-                    "reinforced = reinforced + 1, last_used = CURRENT_TIMESTAMP "
-                    "WHERE id = ?", (r["id"],))
-                _conn.commit()
+            db.memories.reinforce(r["id"])
             return int(r["id"])
 
-    with _db_lock:
-        cur = _conn.execute(
-            "INSERT INTO memories (expert, kind, text, embedding, confidence, source, "
-            "needs_review) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (expert, kind, text, pack_vec(vec), 0.62, source, 1 if near else 0))
-        _conn.commit()
-        new_id = int(cur.lastrowid)
+    new_id = db.memories.add(expert, kind, text, pack_vec(vec), source, needs_review=bool(near))
     if near:
         threading.Thread(target=lambda: reconcile_memories(expert), daemon=True).start()
     return new_id
@@ -174,11 +158,7 @@ def reconcile_memories(expert: str) -> Dict[str, Any]:
 
     Embeddings retrieve the candidates; a model decides same / contradicts /
     distinct, because cosine similarity provably cannot make that call."""
-    with _db_lock:
-        pend = _conn.execute(
-            "SELECT id, text, embedding FROM memories "
-            "WHERE expert = ? AND needs_review = 1 AND superseded_by IS NULL "
-            "ORDER BY id ASC LIMIT 8", (expert,)).fetchall()
+    pend = db.memories.needing_review(expert)
     if not pend:
         return {"status": "nothing_pending"}
 
@@ -192,9 +172,7 @@ def reconcile_memories(expert: str) -> Dict[str, Any]:
             break
 
     if not pairs:
-        with _db_lock:
-            _conn.execute("UPDATE memories SET needs_review = 0 WHERE expert = ?", (expert,))
-            _conn.commit()
+        db.memories.clear_review(expert)
         return {"status": "no_candidates"}
 
     text = generate_json(
@@ -208,30 +186,21 @@ def reconcile_memories(expert: str) -> Dict[str, Any]:
     except Exception:
         return {"status": "unparsable"}
 
-    merged = superseded = 0
-    with _db_lock:
-        for v in verdicts:
-            try:
-                idx = int(v.get("pair", 0)) - 1
-                verdict = str(v.get("verdict", "")).lower()
-            except Exception:
-                continue
-            if not (0 <= idx < len(meta)):
-                continue
-            new_id, old_id = meta[idx]
-            if verdict == "same":
-                # Fold the new statement into the established one.
-                _conn.execute(
-                    "UPDATE memories SET confidence = MIN(1.0, confidence + 0.08), "
-                    "reinforced = reinforced + 1 WHERE id = ?", (old_id,))
-                _conn.execute("DELETE FROM memories WHERE id = ?", (new_id,))
-                merged += 1
-            elif verdict == "contradicts":
-                _conn.execute("UPDATE memories SET superseded_by = ? WHERE id = ?",
-                              (new_id, old_id))
-                superseded += 1
-        _conn.execute("UPDATE memories SET needs_review = 0 WHERE expert = ?", (expert,))
-        _conn.commit()
+    same, contradicts = [], []
+    for v in verdicts:
+        try:
+            index = int(v.get("pair", 0)) - 1
+            verdict = str(v.get("verdict", "")).lower()
+        except (TypeError, ValueError):
+            continue
+        if not 0 <= index < len(meta):
+            continue
+        if verdict == "same":
+            same.append(meta[index])            # fold the new one into the old
+        elif verdict == "contradicts":
+            contradicts.append(meta[index])     # the new one supersedes the old
+    db.memories.apply_review(expert, same, contradicts)
+    merged, superseded = len(same), len(contradicts)
     return {"status": "reconciled", "merged": merged, "superseded": superseded,
             "pairs": len(pairs)}
 
@@ -239,7 +208,7 @@ def reconcile_memories(expert: str) -> Dict[str, Any]:
 SYNC_EMBED_ABOVE = 18      # store size at which relevance is worth ~0.5s
 
 
-def recall(expert: str, query: str, k: int = MEM_INJECT) -> List[sqlite3.Row]:
+def recall(expert: str, query: str, k: int = MEM_INJECT) -> List[Dict[str, Any]]:
     """Choose what the model should already know for this message.
 
     Tiered on purpose. Lexical overlap fails exactly when it matters — "what
@@ -252,11 +221,7 @@ def recall(expert: str, query: str, k: int = MEM_INJECT) -> List[sqlite3.Row]:
                         if no vector is cached, because at that size relevance
                         is worth more than half a second.
     """
-    with _db_lock:
-        rows = _conn.execute(
-            "SELECT id, kind, text, embedding, confidence, reinforced, uses "
-            "FROM memories WHERE expert = ? AND superseded_by IS NULL "
-            "AND confidence >= ? ORDER BY confidence DESC", (expert, MEM_FLOOR)).fetchall()
+    rows = db.memories.live(expert, min_confidence=MEM_FLOOR)
     if not rows:
         return []
 
@@ -298,26 +263,12 @@ def recall(expert: str, query: str, k: int = MEM_INJECT) -> List[sqlite3.Row]:
 
 
 def touch_memories(ids: List[int]) -> None:
-    if not ids:
-        return
-    marks = ",".join("?" for _ in ids)
-    with _db_lock:
-        _conn.execute(
-            f"UPDATE memories SET uses = uses + 1, last_used = CURRENT_TIMESTAMP "
-            f"WHERE id IN ({marks})", ids)
-        _conn.commit()
+    db.memories.mark_used(ids)
 
 
 def decay_memories(expert: str) -> None:
     """Unused memories fade; anything that falls through the floor is dropped."""
-    with _db_lock:
-        _conn.execute(
-            "UPDATE memories SET confidence = MAX(0.0, confidence - 0.015) "
-            "WHERE expert = ? AND superseded_by IS NULL "
-            "AND (last_used IS NULL OR last_used < datetime('now','-14 days'))",
-            (expert,))
-        _conn.execute("DELETE FROM memories WHERE confidence < ?", (MEM_FLOOR / 2,))
-        _conn.commit()
+    db.memories.decay(expert, drop_below=MEM_FLOOR / 2)
 
 
 CONSOLIDATION_PROMPT = """You maintain the behavioural rulebook for {name}, a specialist in {title}.
@@ -407,11 +358,7 @@ def extract_memories(expert: str, exchange: List[Tuple[str, str]]) -> int:
     background pass as rule consolidation, so it never delays a reply."""
     if not exchange:
         return 0
-    with _db_lock:
-        known_rows = _conn.execute(
-            "SELECT text FROM memories WHERE expert = ? AND superseded_by IS NULL "
-            "ORDER BY confidence DESC LIMIT 12", (expert,)).fetchall()
-    known = "; ".join(r["text"] for r in known_rows) or "(nothing yet)"
+    known = "; ".join(db.memories.top_texts(expert)) or "(nothing yet)"
     convo = "\n".join(f"{role.upper()}: {txt[:400]}" for role, txt in exchange[-6:])
 
     text = generate_json(

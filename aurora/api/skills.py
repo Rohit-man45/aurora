@@ -8,7 +8,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from aurora.config import DEFAULT_MODEL
-from aurora.db import _conn, _db_lock
+from aurora import db
 from aurora.experts import DEFAULT_EXPERT
 from aurora import llm
 from aurora.llm import bump_quota, friendly_error, run_model
@@ -168,10 +168,7 @@ def standing_dismiss(item_id: int) -> Dict[str, Any]:
 
 @router.delete("/api/standing")
 def standing_clear() -> Dict[str, Any]:
-    with _db_lock:
-        n = _conn.execute("DELETE FROM standing_advice").rowcount
-        _conn.commit()
-    return {"status": "cleared", "removed": int(n)}
+    return {"status": "cleared", "removed": db.standing.delete_all()}
 
 
 @router.post("/api/summary")

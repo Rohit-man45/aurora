@@ -26,8 +26,8 @@ import httpx
 from fastapi import HTTPException
 from openai import OpenAI
 
+from aurora import db
 from aurora.config import DAILY_QUOTA, DEFAULT_MODEL, PROVIDER_QUOTA
-from aurora.db import _conn, _db_lock
 
 
 # --------------------------------------------------------------------------- #
@@ -530,34 +530,19 @@ def generate_json(prompt: str, system: str, temperature: float = 0.15) -> Option
 # Daily quota (requests per model per day, counted locally)
 # --------------------------------------------------------------------------- #
 
-def _quota_row(ref: str, day: str) -> Any:
-    return _conn.execute("SELECT requests, tokens FROM quota_usage WHERE model = ? AND day = ?",
-                         (ref, day)).fetchone()
-
-
-def _quota_payload(ref: str, row: Any) -> Dict[str, Any]:
-    used = int(row["requests"]) if row else 0
+def _quota_payload(ref: str) -> Dict[str, Any]:
+    used, tokens = db.quota.used_today(ref)
     limit = PROVIDER_QUOTA.get(split_ref(ref)[0], DAILY_QUOTA)
     return {"model": ref, "requests_used": used, "requests_limit": limit,
             "requests_remaining": 0 if is_exhausted(ref) else max(0, limit - used),
-            "exhausted": is_exhausted(ref),
-            "tokens_today": int(row["tokens"]) if row else 0}
+            "exhausted": is_exhausted(ref), "tokens_today": tokens}
 
 
 def bump_quota(ref: str, tokens: int) -> Dict[str, Any]:
     """Count one request against today's quota and return the new totals."""
-    day = dt.date.today().isoformat()
-    with _db_lock:
-        _conn.execute(
-            "INSERT INTO quota_usage (model, day, requests, tokens) VALUES (?, ?, 1, ?) "
-            "ON CONFLICT(model, day) DO UPDATE SET requests = requests + 1, "
-            "tokens = tokens + excluded.tokens", (ref, day, tokens))
-        _conn.commit()
-        row = _quota_row(ref, day)
-    return _quota_payload(ref, row)
+    db.quota.add_request(ref, tokens)
+    return _quota_payload(ref)
 
 
 def quota_snapshot(ref: str) -> Dict[str, Any]:
-    with _db_lock:
-        row = _quota_row(ref, dt.date.today().isoformat())
-    return _quota_payload(ref, row)
+    return _quota_payload(ref)

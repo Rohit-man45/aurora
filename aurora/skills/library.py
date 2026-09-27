@@ -6,11 +6,10 @@ BEFORE the web, because "my results" means the file they gave us."""
 from __future__ import annotations
 
 import re
-import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException
 
-from aurora.db import _conn, _db_lock
+from aurora import db
 from aurora.memory import cosine, embed_texts, lexical_score, pack_vec, unpack_vec
 
 
@@ -83,25 +82,11 @@ def library_add(name: str, doc: Dict[str, Any]) -> Dict[str, Any]:
     if not chunks:
         raise HTTPException(status_code=400, detail=f"'{name}' produced no passages.")
 
-    with _db_lock:
-        cur = _conn.execute(
-            "INSERT INTO documents (name, kind, pages, chars, chunks) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (name[:200], doc.get("kind") or "text", int(doc.get("pages") or 0),
-             len(text), len(chunks)))
-        doc_id = int(cur.lastrowid)
-        _conn.commit()
-
-    # Embedding is the slow part; it is batched and a failure is tolerated —
-    # the passages are still stored and still searchable lexically.
+    # Embedding is the slow part. A failure is tolerated: the passages are
+    # still stored, and still searchable by their words.
     vectors = embed_texts(chunks)
-    with _db_lock:
-        _conn.executemany(
-            "INSERT INTO doc_chunks (doc_id, ord, text, chars, embedding) "
-            "VALUES (?, ?, ?, ?, ?)",
-            [(doc_id, i, c, len(c), pack_vec(v))
-             for i, (c, v) in enumerate(zip(chunks, vectors))])
-        _conn.commit()
+    doc_id = db.documents.add(name[:200], doc.get("kind") or "text", int(doc.get("pages") or 0),
+                              len(text), chunks, [pack_vec(v) for v in vectors])
 
     embedded = sum(1 for v in vectors if v)
     return {"id": doc_id, "name": name[:200], "kind": doc.get("kind") or "text",
@@ -110,27 +95,14 @@ def library_add(name: str, doc: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def library_list() -> List[Dict[str, Any]]:
-    with _db_lock:
-        rows = _conn.execute(
-            "SELECT d.id, d.name, d.kind, d.pages, d.chars, d.chunks, d.created_at, "
-            "(SELECT COUNT(*) FROM doc_chunks c WHERE c.doc_id = d.id "
-            " AND c.embedding IS NOT NULL) AS embedded "
-            "FROM documents d ORDER BY d.id DESC").fetchall()
-    return [dict(r) for r in rows]
+    return db.documents.list_all()
 
 
 def library_remove(doc_id: Optional[int] = None) -> int:
-    with _db_lock:
-        if doc_id is None:
-            n = _conn.execute("SELECT COUNT(*) c FROM documents").fetchone()["c"]
-            _conn.execute("DELETE FROM doc_chunks")
-            _conn.execute("DELETE FROM documents")
-        else:
-            n = _conn.execute("DELETE FROM documents WHERE id = ?",
-                              (doc_id,)).rowcount
-            _conn.execute("DELETE FROM doc_chunks WHERE doc_id = ?", (doc_id,))
-        _conn.commit()
-    return int(n)
+    """Delete one document, or all of them. Returns how many were removed."""
+    if doc_id is None:
+        return db.documents.delete_all()
+    return db.documents.delete(doc_id)
 
 
 def library_search(question: str, top_k: int = LIB_TOP_K,
@@ -142,22 +114,12 @@ def library_search(question: str, top_k: int = LIB_TOP_K,
     query = (question or "").strip()
     if not query:
         return []
-    with _db_lock:
-        if doc_id is None:
-            rows = _conn.execute(
-                "SELECT c.id, c.doc_id, c.ord, c.text, c.embedding, d.name, d.kind, "
-                "d.chunks FROM doc_chunks c JOIN documents d ON d.id = c.doc_id"
-            ).fetchall()
-        else:
-            rows = _conn.execute(
-                "SELECT c.id, c.doc_id, c.ord, c.text, c.embedding, d.name, d.kind, "
-                "d.chunks FROM doc_chunks c JOIN documents d ON d.id = c.doc_id "
-                "WHERE c.doc_id = ?", (doc_id,)).fetchall()
+    rows = db.documents.passages(doc_id)
     if not rows:
         return []
 
     qvec = (embed_texts([query]) or [None])[0]
-    scored: List[Tuple[float, sqlite3.Row]] = []
+    scored: List[Tuple[float, Dict[str, Any]]] = []
     for row in rows:
         if qvec:
             score = cosine(qvec, unpack_vec(row["embedding"]))

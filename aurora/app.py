@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from aurora import __version__
 from aurora.api import mount
 from aurora.config import DB_PATH, DEFAULT_MODEL, STATIC_DIR
-from aurora.db import _conn, _db_lock, init_db
+from aurora import db
 from aurora.llm import PROVIDERS, ready_providers
 from aurora.llm import client as llm_client
 from aurora.voice import tts_engine
@@ -23,7 +23,7 @@ from aurora.voice import tts_engine
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    init_db()
+    db.init_db()
     def masked(env: str) -> str:
         val = os.getenv(env, "").strip()
         if not val:
@@ -49,8 +49,7 @@ async def lifespan(_: FastAPI):
         print("[aurora]   only one provider configured — add a free key to raise the "
               "daily ceiling: " + ", ".join(missing), flush=True)
     yield
-    with _db_lock:
-        _conn.close()
+    db.close()
 
 
 def create_app() -> FastAPI:

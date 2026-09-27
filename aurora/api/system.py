@@ -14,7 +14,7 @@ from aurora.config import (
     OPENAI_VOICE,
     VOICE_CHOICES,
 )
-from aurora.db import _conn, _db_lock
+from aurora import db
 from aurora.experts import DEFAULT_EXPERT, EXPERTS
 from aurora.learning import fetch_rules
 from aurora.llm import (
@@ -93,10 +93,7 @@ def models(refresh: bool = False) -> Dict[str, Any]:
 
 @router.get("/api/experts")
 def experts() -> Dict[str, Any]:
-    with _db_lock:
-        counts = dict(_conn.execute(
-            "SELECT COALESCE(expert,'allrounder'), COUNT(*) FROM agent_rules GROUP BY 1"
-        ).fetchall())
+    counts = db.rules.count_by_expert()
     return {
         "default": DEFAULT_EXPERT,
         "experts": [

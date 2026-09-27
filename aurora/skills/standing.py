@@ -13,7 +13,7 @@ import re
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
-from aurora.db import _conn, _db_lock, fetch_history
+from aurora import db
 from aurora.learning import _norm, similarity
 from aurora.llm import generate_json
 from aurora.router import expert_or_default
@@ -150,60 +150,22 @@ def standing_add(session_id: str, expert: str, item: Dict[str, Any]) -> Optional
     except Exception:
         review_at = None
 
-    with _db_lock:
-        cur = _conn.execute(
-            "INSERT INTO standing_advice (session_id, expert, kind, statement, "
-            "assumptions, invalidators, review_at, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (session_id, expert_or_default(expert), kind, statement[:600],
-             json.dumps(assumptions[:8]), json.dumps(invalidators[:8]),
-             review_at, STANDING_OPEN))
-        _conn.commit()
-        return int(cur.lastrowid)
+    return db.standing.add(session_id, expert_or_default(expert), kind, statement[:600],
+                           assumptions[:8], invalidators[:8], review_at)
 
 
 def standing_open(expert: Optional[str] = None) -> List[Dict[str, Any]]:
-    sql = ("SELECT id, session_id, expert, kind, statement, assumptions, "
-           "invalidators, review_at, status, created_at FROM standing_advice "
-           "WHERE status = ?")
-    args: List[Any] = [STANDING_OPEN]
-    if expert:
-        sql += " AND expert = ?"
-        args.append(expert_or_default(expert))
-    sql += " ORDER BY id DESC LIMIT ?"
-    args.append(STANDING_MAX_OPEN)
-    with _db_lock:
-        rows = _conn.execute(sql, args).fetchall()
-    out = []
-    for r in rows:
-        d = dict(r)
-        for field in ("assumptions", "invalidators"):
-            try:
-                d[field] = json.loads(d[field] or "[]")
-            except Exception:
-                d[field] = []
-        out.append(d)
-    return out
+    return db.standing.open_items(expert_or_default(expert) if expert else None,
+                                  limit=STANDING_MAX_OPEN)
 
 
 def standing_all(limit: int = 60) -> List[Dict[str, Any]]:
-    with _db_lock:
-        rows = _conn.execute(
-            "SELECT id, expert, kind, statement, status, because, instead, "
-            "review_at, created_at, closed_at FROM standing_advice "
-            "ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, id DESC LIMIT ?",
-            (limit,)).fetchall()
-    return [dict(r) for r in rows]
+    return db.standing.everything(limit)
 
 
 def standing_close(item_id: int, status: str, because: str = "",
                    instead: str = "") -> None:
-    with _db_lock:
-        _conn.execute(
-            "UPDATE standing_advice SET status = ?, because = ?, instead = ?, "
-            "closed_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (status, because[:400], instead[:600], item_id))
-        _conn.commit()
+    db.standing.close(item_id, status, because, instead)
 
 
 def extract_standing(session_id: str, expert: str,
@@ -333,7 +295,7 @@ def mine_standing_async(session_id: str, expert: str) -> None:
     """Extraction runs off the critical path, like memory mining."""
     def work() -> None:
         try:
-            rows = fetch_history(session_id, 6)
+            rows = db.sessions.history(session_id, 6)
             exchange = [(r["role"], r["content"] or "") for r in rows
                         if (r["content"] or "").strip()]
             if len(exchange) >= 2:

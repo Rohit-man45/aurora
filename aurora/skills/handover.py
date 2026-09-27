@@ -7,7 +7,7 @@ import datetime as dt
 from typing import Any, Dict, Optional
 from fastapi import HTTPException
 
-from aurora.db import _conn, _db_lock, fetch_history
+from aurora import db
 from aurora.llm import candidate_models, friendly_error, is_retryable, run_model
 from aurora.router import expert_or_default
 from aurora.voice import spoken_text
@@ -72,17 +72,12 @@ characters. Write it for the reader, not for the person's reassurance."""
 
 def session_expert(session_id: str) -> Optional[str]:
     """The expert who handled most of this session."""
-    with _db_lock:
-        row = _conn.execute(
-            "SELECT expert, COUNT(*) n FROM conversation_history "
-            "WHERE session_id = ? AND expert IS NOT NULL AND expert != '' "
-            "GROUP BY expert ORDER BY n DESC LIMIT 1", (session_id,)).fetchone()
-    return row["expert"] if row else None
+    return db.sessions.main_expert(session_id)
 
 
 def handover_note(session_id: str, expert: Optional[str] = None) -> Dict[str, Any]:
     """A summary of one conversation, written to be handed to a professional."""
-    rows = fetch_history(session_id, 80)
+    rows = db.sessions.history(session_id, 80)
     if not rows:
         raise HTTPException(status_code=404,
                             detail="Nothing in that conversation to summarise yet.")
