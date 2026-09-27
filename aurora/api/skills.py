@@ -271,8 +271,17 @@ def skills_catalog() -> Dict[str, Any]:
 
     Deliberately one source: if a skill is added to aurora/skills/__init__.py
     it appears here, and if it is not registered it does not silently exist."""
+    from aurora.planner import MAX_STEPS, planner_models
     from aurora.skills import catalog
+    from aurora.tools import TOOLS
     items = catalog()
-    return {"skills": items,
-            "counts": {k: sum(1 for i in items if i["kind"] == k)
-                       for k in ("deterministic", "retrieval", "generative")}}
+    return {
+        "skills": items,
+        "counts": {k: sum(1 for i in items if i["kind"] == k)
+                   for k in ("deterministic", "retrieval", "generative")},
+        # What the planning model is actually offered, and what bounds it.
+        "tools": [{"name": t.name, "description": t.description,
+                   "parameters": sorted(t.parameters.get("properties", {})),
+                   "produces": t.produces} for t in TOOLS.values()],
+        "planner": {"models": planner_models(), "max_steps": MAX_STEPS},
+    }

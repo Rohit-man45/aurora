@@ -41,6 +41,7 @@ def build_system_instruction(
     expert: str = DEFAULT_EXPERT, memories: Optional[List[sqlite3.Row]] = None,
     sources: Optional[List[Dict[str, Any]]] = None,
     withdrawn: Optional[List[Dict[str, Any]]] = None,
+    observations: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     eid = expert_or_default(expert)
     ex = EXPERTS[eid]
@@ -92,6 +93,12 @@ def build_system_instruction(
             parts.append(library_block(docs, start=1))
         if web:
             parts.append(sources_block(web, start=len(docs) + 1))
+    if observations:
+        # What the planning step already did. Put after the sources so a
+        # citation still points at a source, and before the rules so a rule
+        # can still override the tone of how it is delivered.
+        from aurora.planner import observations_block
+        parts.append(observations_block(observations))
     if has_image:
         parts.append(VISION_GROUNDING)
     if has_doc:

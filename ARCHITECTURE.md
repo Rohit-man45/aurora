@@ -18,10 +18,11 @@ one thing, start with [the loop](#the-loop).
  │                    ▼                                                     │
  │                 agent.py           ← perceive · route · retrieve ·       │
  │                    │                 compose · act · learn               │
- │      ┌─────────────┼─────────────┬──────────────┐                        │
- │      ▼             ▼             ▼              ▼                        │
- │   router      skills/*        prompt           llm         memory       │
- │   experts     (9 of them)    (context)      (failover)    learning      │
+ │      ┌─────────────┼──────────────┬─────────────┬──────────┐             │
+ │      ▼             ▼              ▼             ▼          ▼             │
+ │   router       planner.py       prompt         llm       memory          │
+ │   experts    ↕ tools.py (9)    (context)    (failover)   learning        │
+ │              ↕ skills/* ─── the code the tools actually run              │
  │      └─────────────┴─────────────┴──────────────┴─────────────┘          │
  │                                   ▼                                      │
  │                              db.py  →  agent_memory.db                   │
@@ -31,7 +32,8 @@ one thing, start with [the loop](#the-loop).
 Dependencies point downwards only:
 
 ```
-config → db → llm → experts/router → memory/learning → skills → prompt → agent → api → app
+config → db → llm → experts/router → memory/learning → skills
+      → tools → planner → prompt → agent → api → app
 ```
 
 No cycles. That is not tidiness for its own sake: it is what lets you open
@@ -41,8 +43,8 @@ No cycles. That is not tidiness for its own sake: it is what lets you open
 
 ## The loop
 
-`aurora/agent.py`. One turn, always the same five phases, each one writing to
-a `Trace`.
+`aurora/agent.py`. One turn, always the same phases, each one writing to a
+`Trace`.
 
 ### 1. perceive
 
@@ -60,7 +62,10 @@ if done is not None:
     return done                      # no model was called
 ```
 
-Two skills answer deterministically:
+Two skills answer deterministically — but only for a *single* request. Two
+in one sentence ("play X **and** remind me to Y") skip the shortcut and go to
+the planner, which can do both. Before the planner existed that sentence was
+answered by searching YouTube for all nine words.
 
 - **reminders** — `parse_reminder` handles "tonight at 9", "in two hours",
   "tomorrow morning" with a regex and `datetime`. A language model is worse
@@ -86,9 +91,40 @@ specialist's term table, then applies hysteresis:
 | aside markers | "…too", "also…", "by the way" mark a remark appended to the current subject, not a new one. |
 | explicit topic change | "forget that, let's talk about training" resets both the margin and the floor. |
 
-### 4. retrieve
+### 4. retrieve — planned, or guarded
 
-Four sources, in a deliberate order:
+Two ways to get context, and the trace always says which ran.
+
+**Planned (the default).** `planner.plan()` shows the model nine tool
+schemas and runs its choices:
+
+```
+ model ──asks for──▶ show_in_page {"request": "play beautiful now by zedd"}
+   ▲                       │
+   │                       ▼  1200ms  ✓ {"kind": "music", "say": "Playing …"}
+   └───── observation ─────┘
+ model ──asks for──▶ set_reminder {"subject": "stretch", "when": "in 20 minutes"}
+   ▲                       │
+   │                       ▼     2ms  ✓ {"ok": true, "spoken": "in 19 minutes"}
+   └───── observation ─────┘
+ model ── asks for nothing ──▶ planning done  (2 steps, 2.0s)
+```
+
+Four properties make this safe to leave running in a voice product:
+
+| | |
+|---|---|
+| **Bounded** | `MAX_STEPS = 4`, `MAX_SECONDS = 12`, and a `stopped` reason on every result (`done` / `budget` / `timeout` / `unavailable` / `error`). |
+| **Never raises** | A tool failure is an *observation* the model can read and react to ("no documents matched"), not an exception that ends the turn. |
+| **Cannot reach across sessions** | `session_id` and `expert` are bound by the dispatcher, never accepted from the model. The schema is the whole interface. |
+| **Degrades to the old path** | No tool-capable provider, or `AURORA_PLANNER=0`, and the guards below run instead. |
+
+The planner *gathers*; it never writes the reply. Results are filed into the
+same fields the guards would have filled — passages become citable sources,
+a view payload becomes something the page plays — and the specialist streams
+the answer from them.
+
+**Guarded (the fallback).** Four sources, in a deliberate order:
 
 1. **memory** — embedded, cosine-gated, with a lexical fallback when the
    embedding service is unavailable.
@@ -161,6 +197,21 @@ goes well, and decay out of the active set when they do not. The active set
 is capped — an agent carrying forty rules into every prompt is not learning,
 it is accumulating.
 
+### `tools.py` — the contract with the model
+
+Nine tools, each a JSON schema the model sees and a Python function it does
+not. Three rules hold here and they are what make a tool loop safe to run:
+the schema is the whole interface (no session ids, no handles — those are
+bound by the dispatcher from trusted state); a tool never raises into the
+loop (a failure comes back as something the model can read and react to);
+and nothing outward-facing happens here (the tools read, search and prepare;
+anything that leaves the machine is still confirmed in the page).
+
+One of them is worth singling out. `set_reminder` takes the person's *words*
+for the time — "in twenty minutes" — and hands them to the deterministic
+parser. The model extracts, the code computes. That is the hybrid this whole
+project argues for, in six lines.
+
 ### `skills/` — capability, registered
 
 Each module is one capability behind a plain function, and
@@ -226,7 +277,7 @@ never text the agent read on a page.
 
 ## Testing
 
-73 tests, no network, about two seconds:
+100 tests, no network, about six seconds:
 
 ```bash
 .venv/bin/python -m pytest -q
@@ -235,7 +286,11 @@ never text the agent read on a page.
 They cover the decisions that fail *quietly*: routing (including every case
 that was once wrong), the deterministic skills, the grounding guards, the
 voice sanitiser, the loop's phase order, model failover, and that every
-router is still mounted. `conftest.py` points `AURORA_TEST_DB` at a temp file
+router is still mounted. The planner is tested against a scripted model
+(`tests/test_planner.py`) — multi-step chaining, the step budget, unknown
+tools, malformed arguments, a provider that dies mid-loop — because a loop
+whose behaviour is otherwise a sample from a distribution is not testable
+any other way. `conftest.py` points `AURORA_TEST_DB` at a temp file
 before `aurora` is imported, so a test run cannot touch real data.
 
 The most valuable assertion in the suite is a negative one:
@@ -253,6 +308,8 @@ def test_a_reminder_never_reaches_a_model(monkeypatch):
 
 | decision | cost | why anyway |
 |---|---|---|
+| Model-driven tool loop **and** deterministic shortcuts | two paths to reason about | a single plain request is a millisecond on the fast path; a compound one needs a planner. Doing only the first gets "play X and remind me" wrong; doing only the second pays 600ms to be told "hi" needs no tools. |
+| Planner on a fast model, answer on the expert's | a second model in the turn | tool choice is an easy call and latency is a feature; persona and protocol stay with the specialist. |
 | Keyword router, not a classifier | needs hand-tuning | transparent, instant, free, and every decision is explainable in a trace. The traces are the training set for the classifier that replaces it. |
 | SQLite, one file | no concurrent writers | it is a single-user agent; the whole memory is inspectable with one tool. |
 | Deterministic skills first | more code than "let the model decide" | a third of turns get faster, free and unhallucinatable. |

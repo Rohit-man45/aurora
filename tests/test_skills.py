@@ -32,6 +32,16 @@ def test_relative_delay():
     assert got["due_at"] == "2026-09-16 16:00:00"
 
 
+@pytest.mark.parametrize("text,due", [
+    # Spoken times are as often words as digits.
+    ("remind me to call mum at six", "2026-09-16 18:00:00"),
+    ("remind me to call mum tonight at nine", "2026-09-16 21:00:00"),
+    ("remind me to sleep at midnight", "2026-09-17 00:00:00"),
+])
+def test_spoken_clock_times(text, due):
+    assert parse_reminder(text, NOW)["due_at"] == due
+
+
 def test_not_every_sentence_is_a_reminder():
     assert parse_reminder("that reminds me of my father", NOW) is None
 

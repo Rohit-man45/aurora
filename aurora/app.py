@@ -12,7 +12,7 @@ from aurora import __version__
 from aurora.api import mount
 from aurora.config import DB_PATH, DEFAULT_MODEL, STATIC_DIR
 from aurora.db import _conn, _db_lock, init_db
-from aurora.llm import PROVIDERS, ready_providers
+from aurora.llm import PROVIDERS, oa_client, ready_providers
 from aurora.voice import tts_engine
 
 
@@ -30,6 +30,14 @@ async def lifespan(_: FastAPI):
         return (val[:6] + "…" + val[-4:]) if len(val) > 12 else "(short)"
 
     live = ready_providers()
+    # Build the HTTP clients now rather than inside the first turn: cold TLS
+    # handshakes to two providers turned a 2.8s request into a 12s one.
+    for pid in live:
+        if PROVIDERS[pid]["base_url"]:
+            try:
+                oa_client(pid)
+            except Exception:
+                pass
     print(f"[aurora] model={DEFAULT_MODEL}  tts={tts_engine()}  db={DB_PATH}", flush=True)
     for pid, spec in PROVIDERS.items():
         mark = "on " if pid in live else "off"

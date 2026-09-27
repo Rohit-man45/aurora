@@ -26,6 +26,8 @@ is not a pure function of its code.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import os
+import re
 import threading
 import time
 import uuid
@@ -42,6 +44,7 @@ from aurora.llm import (_types, bump_quota, candidate_models, friendly_error,
                         generate, is_retryable, pretty_model, quota_snapshot,
                         resolve_model, stream_model)
 from aurora.memory import extract_memories, maybe_consolidate, recall, touch_memories
+from aurora.planner import plan
 from aurora.prompt import build_system_instruction
 from aurora.router import consult_depth, expert_or_default, route_expert
 from aurora.skills.library import library_search, ordered_sources
@@ -112,6 +115,11 @@ class Context:
     sources: List[Dict[str, Any]] = field(default_factory=list)
     withdrawn: List[Dict[str, Any]] = field(default_factory=list)
     references: Optional[cf.Future] = None
+    # Filled when the model planned this turn rather than the guards.
+    observations: List[Dict[str, Any]] = field(default_factory=list)
+    view: Optional[Dict[str, Any]] = None
+    reminder: Optional[Dict[str, Any]] = None
+    planned: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -183,13 +191,27 @@ def perceive(body: Dict[str, Any], *, document: Optional[Dict[str, Any]] = None,
 # 2. Shortcuts — the turns that need no model at all
 # --------------------------------------------------------------------------- #
 
+# Two requests in one sentence. The pattern matchers take the whole string,
+# so "play beautiful now and remind me to stretch" used to search YouTube for
+# all nine words. One intent is a shortcut; two is a plan.
+_COMPOUND = re.compile(
+    r"\b(?:and|then|also|after that|plus)\b[ ,]*(?:can you |could you |please )?"
+    r"\b(remind|set|add|schedule|play|put on|open|show|search|look up|find|tell)\b", re.I)
+
+
 def shortcut(turn: Turn, trace: Trace) -> Optional[Dict[str, Any]]:
     """A reminder or a viewer action, answered deterministically.
 
     Both are patterns, not predictions: "tonight at 9" has exactly one right
     answer and "play X" is a lookup. Running them before the model keeps them
-    instant, free and impossible to hallucinate."""
+    instant, free and impossible to hallucinate.
+
+    A sentence carrying two requests is not one of these: it goes to the
+    planner, which can do both in the order it decides."""
     if not turn.text or turn.has_image or turn.document is not None:
+        return None
+    if should_plan(turn) and _COMPOUND.search(turn.text):
+        trace.step("shortcut", skipped="compound request — planning instead")
         return None
     eid = expert_or_default(turn.expert_req)
 
@@ -267,7 +289,47 @@ def route(turn: Turn, trace: Trace) -> Plan:
 
 
 # --------------------------------------------------------------------------- #
-# 4. Retrieve
+# 4. Retrieve — by plan, or by guard
+# --------------------------------------------------------------------------- #
+
+# The planner is the default. It is skipped only where it cannot help and
+# would cost a spoken turn a round trip.
+PLANNER = os.getenv("AURORA_PLANNER", "1").strip().lower() not in ("0", "false", "no")
+_CHATTY = re.compile(r"^(hi|hey|hello|yes|no|yeah|nope|ok|okay|thanks|thank you|"
+                     r"sure|got it|cool|nice|bye|goodbye|good morning|good night)[.!]?$", re.I)
+
+
+def should_plan(turn: Turn) -> bool:
+    """Whether to let the model choose tools for this turn.
+
+    Not a cleverness gate — a latency one. An image turn is answered by a
+    vision model that has the picture, and "thanks" needs no plan; paying
+    ~600ms to be told that is the one case where a planner is pure cost."""
+    if not PLANNER or not turn.text or turn.has_image or turn.document is not None:
+        return False
+    return not _CHATTY.match(turn.text.strip())
+
+
+def _done_future(value: Any) -> cf.Future:
+    """A Future that is already finished, so a planned lookup and a
+    background one are read the same way downstream."""
+    fut: cf.Future = cf.Future()
+    fut.set_result(value)
+    return fut
+
+
+def plan_turn(turn: Turn, plan_: Plan, trace: Trace):
+    """Run the planning loop, writing each tool call to the trace as it lands."""
+    history = [{"role": "user" if r["role"] == "user" else "assistant",
+                "content": (r["content"] or "")[:400]}
+               for r in fetch_history(turn.session_id, 4)]
+    return plan(turn.text, expert=plan_.expert, session_id=turn.session_id,
+                history=history,
+                on_step=lambda rec: trace.step("tool", **rec))
+
+
+# --------------------------------------------------------------------------- #
+# 5. Retrieve
 # --------------------------------------------------------------------------- #
 
 def retrieve(turn: Turn, plan: Plan, trace: Trace, *, with_references: bool) -> Context:
@@ -277,13 +339,33 @@ def retrieve(turn: Turn, plan: Plan, trace: Trace, *, with_references: bool) -> 
     because "what do my results say" means the file they uploaded. The web
     is only searched when the question actually needs today."""
     ctx = Context(rules=fetch_rules(plan.expert, active_only=True))
+    # Memory is recalled every turn either way: it is local, fast, and the
+    # question of "what do I know about this person" is not one the model
+    # should have to think to ask.
     ctx.memories = recall(plan.expert, turn.text) if turn.text else []
 
-    ctx.sources = library_search(turn.text) if turn.text else []
-    searched = "library" if ctx.sources else None
-    if turn.text and not ctx.sources and wants_web(turn.text):
-        ctx.sources = gather_sources(turn.text)
-        searched = "web"
+    if should_plan(turn):
+        # The model decides what this turn needs, calls the tools itself, and
+        # the results land in the same fields the guards would have filled.
+        got = plan_turn(turn, plan, trace)
+        ctx.observations = got.observations
+        ctx.sources = got.sources
+        ctx.view = got.view
+        ctx.planned = {"model": got.model, "steps": got.steps,
+                       "calls": got.calls, "stopped": got.stopped}
+        if got.references:
+            ctx.references = _done_future(got.references)
+        # A reminder the planner set is the same event as one the shortcut
+        # sets, so the page refreshes its list either way.
+        ctx.reminder = next((o["result"] for o in got.observations
+                             if o["tool"] == "set_reminder" and o["result"].get("ok")), None)
+        searched = "planner"
+    else:
+        ctx.sources = library_search(turn.text) if turn.text else []
+        searched = "library" if ctx.sources else None
+        if turn.text and not ctx.sources and wants_web(turn.text):
+            ctx.sources = gather_sources(turn.text)
+            searched = "web"
 
     # Advice already given is re-checked against what was just said, before
     # anything else is answered: nobody should keep following a dose that
@@ -293,19 +375,21 @@ def retrieve(turn: Turn, plan: Plan, trace: Trace, *, with_references: bool) -> 
 
     # Pictures and links for a question ABOUT a thing, fetched alongside the
     # reply so the first word is never delayed by an image host.
-    if with_references and turn.text and not turn.has_image and wants_references(turn.text):
+    if (with_references and ctx.references is None and turn.text
+            and not turn.has_image and wants_references(turn.text)):
         ctx.references = cf.ThreadPoolExecutor(max_workers=1).submit(
             references_for, reference_subject(turn.text) or turn.text)
 
     touch_memories([m["id"] for m in ctx.memories])
     trace.step("retrieve", rules=len(ctx.rules), memories=len(ctx.memories),
                searched=searched, sources=len(ctx.sources),
-               withdrawn=len(ctx.withdrawn), references=ctx.references is not None)
+               withdrawn=len(ctx.withdrawn), references=ctx.references is not None,
+               tools=[c["tool"] for c in (ctx.planned or {}).get("calls", [])] or None)
     return ctx
 
 
 # --------------------------------------------------------------------------- #
-# 5. Compose — the context-engineering step
+# 6. Compose — the context-engineering step
 # --------------------------------------------------------------------------- #
 
 def compose(turn: Turn, plan: Plan, ctx: Context, trace: Trace) -> Tuple[str, List[Any], float]:
@@ -313,7 +397,7 @@ def compose(turn: Turn, plan: Plan, ctx: Context, trace: Trace) -> Tuple[str, Li
     system_instruction = build_system_instruction(
         ctx.rules, has_image=turn.has_image, has_doc=turn.document is not None,
         expert=plan.expert, memories=ctx.memories, sources=ctx.sources,
-        withdrawn=ctx.withdrawn)
+        withdrawn=ctx.withdrawn, observations=ctx.observations)
 
     types = _types()
     contents: List[Any] = []
@@ -350,7 +434,7 @@ def compose(turn: Turn, plan: Plan, ctx: Context, trace: Trace) -> Tuple[str, Li
 
 
 # --------------------------------------------------------------------------- #
-# 6. Learn
+# 7. Learn
 # --------------------------------------------------------------------------- #
 
 
@@ -476,6 +560,9 @@ def respond(turn: Turn) -> Dict[str, Any]:
         "memories_used": [m["text"] for m in ctx.memories],
         "withdrawn": ctx.withdrawn,
         "sources": _sources_payload(ctx.sources),
+        "view": ctx.view,
+        "reminder": ctx.reminder,
+        "planned": ctx.planned,
         "document": ({"name": turn.doc_name, "kind": turn.document["kind"],
                       "pages": turn.document["pages"], "chars": turn.document["chars"],
                       "summary": turn.document["summary"]} if turn.document else None),
@@ -617,6 +704,9 @@ def stream(turn: Turn) -> Iterator[Tuple[str, Dict[str, Any]]]:
         "withdrawn": ctx.withdrawn,
         "references": references,
         "sources": _sources_payload(ctx.sources),
+        "view": ctx.view,
+        "reminder": ctx.reminder,
+        "planned": ctx.planned,
         "trace": trace.as_dict(),
         "quota": quota,
     }

@@ -94,3 +94,40 @@ def test_the_trace_is_json_serialisable():
         {"text": "play beautiful now by zedd", "session_id": "t-json"}))
     json.dumps(out["trace"])                 # must not raise
     assert agent.recent_traces(1)[0]["steps"]
+
+
+def test_a_planned_turn_carries_its_tool_results_into_the_answer(monkeypatch):
+    """The loop's output has to reach the prompt, the citations and the page."""
+    from aurora.planner import PlanResult
+
+    plan_result = PlanResult(
+        observations=[{"tool": "set_reminder",
+                       "result": {"ok": True, "subject": "stretch", "spoken": "in 20 minutes"}}],
+        sources=[{"title": "labs.pdf", "text": "Vitamin D 18", "via": "library"}],
+        view={"kind": "music", "ok": True, "say": "Playing x."},
+        calls=[{"tool": "show_in_page", "ms": 3, "ok": True, "arguments": "{}"}],
+        steps=1, model="groq:fake")
+
+    seen = {}
+    monkeypatch.setattr(agent, "should_plan", lambda turn: True)
+    monkeypatch.setattr(agent, "plan_turn", lambda turn, plan_, trace: plan_result)
+
+    def capture(rules, **kw):
+        seen.update(kw)
+        return "system"
+
+    monkeypatch.setattr(agent, "build_system_instruction", capture)
+    monkeypatch.setattr(agent, "generate", lambda *a, **k: {
+        "text": "Done.", "model_used": "test:model", "latency_ms": 1,
+        "prompt_tokens": 1, "output_tokens": 1, "total_tokens": 2})
+
+    out = agent.respond(agent.perceive({"text": "play x and remind me to stretch",
+                                        "session_id": "t-planned"}))
+
+    assert seen["observations"][0]["tool"] == "set_reminder"   # reached the prompt
+    assert out["sources"][0]["title"] == "labs.pdf"            # citable
+    assert out["view"]["kind"] == "music"                      # the page can play it
+    assert out["reminder"]["subject"] == "stretch"             # the list refreshes
+    assert out["planned"]["steps"] == 1
+    retrieve = [s for s in out["trace"]["steps"] if s["phase"] == "retrieve"][0]
+    assert retrieve["searched"] == "planner" and retrieve["tools"] == ["show_in_page"]

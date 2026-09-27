@@ -233,13 +233,17 @@ CATALOG: Dict[str, Dict[str, Any]] = {
     # Ranks are measured first-token latency on this project's own key, not
     # guesses from parameter counts. Groq is where the speed is; every free
     # chat model there is text-only, so camera turns route to Gemini.
-    "groq:qwen/qwen3.8-27b":                            {"vision": False, "json": True, "rank": 0},   # 434ms
-    "groq:openai/gpt-oss-20b":                          {"vision": False, "json": True, "rank": 1},   # 598ms
-    "groq:openai/gpt-oss-120b":                         {"vision": False, "json": True, "rank": 3},   # 1443ms, strongest
+    "groq:qwen/qwen3.8-27b":                            {"vision": False, "json": True, "tools": False, "rank": 0},   # 434ms
+    "groq:openai/gpt-oss-20b":                          {"vision": False, "json": True, "tools": True,  "rank": 1},   # 598ms
+    "groq:openai/gpt-oss-120b":                         {"vision": False, "json": True, "tools": True,  "rank": 3},   # 1443ms, strongest
     # Ranked past GEMINI_RANK: reliable but slow (1.7-2.2s text, 4.1s vision),
     # so it sits behind Gemini and serves as the deep-context tier.
-    "openrouter:dots-studio/dots-3-note-preview:free":  {"vision": True,  "json": True, "rank": 20},
+    "openrouter:dots-studio/dots-3-note-preview:free":  {"vision": True,  "json": True, "tools": True,  "rank": 20},
 }
+
+# "tools": the model accepts a tools=[...] request. Not a given on free tiers —
+# the fastest model in this table answers one with a 400, which is why the
+# planner has its own chain (planner.planner_models).
 
 # Catalog entries ranked above this come before Gemini in a chain; entries
 # ranked below it come after.

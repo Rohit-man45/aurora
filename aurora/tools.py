@@ -1,0 +1,242 @@
+"""Tools the model can call.
+
+This is the contract between the language model and everything this codebase
+can actually do. Each tool is a JSON schema the model sees and a Python
+function it does not: the model chooses the tool and the arguments, and this
+module is the only place those choices become side effects.
+
+Three rules hold here, and they are the difference between a tool loop that
+is safe to run and one that is not:
+
+1. **The schema is the whole interface.** The model never sees a session id,
+   an expert id or a database handle. Those are bound by the dispatcher from
+   trusted state, so a model cannot ask to read another session's data.
+2. **A tool never raises into the loop.** Every failure comes back as a
+   result the model can read and react to ("no documents matched"), because
+   an exception ends the turn while an observation lets it try something
+   else.
+3. **Nothing outward-facing happens here.** The tools read, search and
+   prepare; anything that leaves the machine (a message, a calendar entry)
+   is still confirmed by the person in the page.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional
+
+from aurora.memory import recall
+from aurora.skills.library import library_search, library_list
+from aurora.skills.media import resolve_view, view_payload
+from aurora.skills.references import references_for
+from aurora.skills.reminders import (parse_reminder, reminder_add,
+                                     reminder_list, say_when)
+from aurora.skills.standing import standing_open
+from aurora.skills.web import gather_sources
+
+# How much of a tool result is worth showing the model. Whole documents in
+# the loop crowd out the conversation and buy nothing: the model is deciding
+# what to do next, not writing the final answer from these bytes.
+RESULT_CHARS = 1200
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    parameters: Dict[str, Any]
+    run: Callable[..., Any]
+    # Results that are really retrieved context are merged into the turn's
+    # sources so the existing citation machinery numbers and cites them.
+    produces: str = "observation"      # observation | sources | references | view
+
+    def schema(self) -> Dict[str, Any]:
+        return {"type": "function",
+                "function": {"name": self.name,
+                             "description": self.description,
+                             "parameters": self.parameters}}
+
+
+def _obj(**props: Any) -> Dict[str, Any]:
+    required = [k for k, v in props.items() if v.pop("required", False)]
+    return {"type": "object", "properties": props, "required": required}
+
+
+def _str(desc: str, required: bool = False) -> Dict[str, Any]:
+    return {"type": "string", "description": desc, "required": required}
+
+
+# --------------------------------------------------------------------------- #
+# The tools
+# --------------------------------------------------------------------------- #
+
+def _search_documents(query: str, *, expert: str, session_id: str) -> Dict[str, Any]:
+    hits = library_search(query)
+    if not hits:
+        names = [d["name"] for d in library_list()][:8]
+        return {"found": 0,
+                "note": ("Nothing in the library matched. Documents available: "
+                         + (", ".join(names) if names else "none uploaded yet."))}
+    return {"found": len(hits), "passages": hits}
+
+
+def _search_web(query: str, *, expert: str, session_id: str) -> Dict[str, Any]:
+    found = gather_sources(query)
+    if not found:
+        return {"found": 0, "note": "No usable results — say so rather than guessing."}
+    return {"found": len(found), "sources": found}
+
+
+def _recall_memory(query: str, *, expert: str, session_id: str) -> Dict[str, Any]:
+    rows = recall(expert, query)
+    return {"found": len(rows),
+            "memories": [r["text"] for r in rows],
+            "note": ("These are notes from EARLIER conversations. Never present one "
+                     "as something said today.")}
+
+
+def _set_reminder(subject: str, when: str, *, expert: str, session_id: str) -> Dict[str, Any]:
+    """The model supplies the words; the deterministic parser resolves the
+    time. A model that computes "in two hours" itself gets it wrong often
+    enough to matter, and this way the hard part stays testable."""
+    parsed = parse_reminder(f"remind me to {subject} {when}")
+    if not parsed:
+        return {"ok": False,
+                "note": f"Could not work out a time from {when!r}. Ask for a clearer time."}
+    saved = reminder_add(parsed["subject"], parsed["due_at"], expert, session_id)
+    return {"ok": True, "subject": saved["subject"], "due_at": saved["due_at"],
+            "spoken": say_when(saved["due_at"]), "id": saved.get("id")}
+
+
+def _list_reminders(*, expert: str, session_id: str) -> Dict[str, Any]:
+    items = reminder_list()
+    return {"count": len(items),
+            "reminders": [{"subject": r["subject"], "due_at": r["due_at"]} for r in items[:12]]}
+
+
+def _show_in_page(request: str, *, expert: str, session_id: str) -> Dict[str, Any]:
+    """Play, open, search — resolved to a payload the page renders itself.
+
+    The model passes the request in the person's own words; the deterministic
+    resolver decides what it means. That keeps every URL this can reach
+    inside code the model cannot influence."""
+    wants = resolve_view(request)
+    if not wants:
+        return {"ok": False, "note": f"Nothing playable or openable in {request!r}."}
+    view = view_payload(wants, session_id)
+    if not view.get("ok"):
+        return {"ok": False, "note": view.get("say") or "That could not be opened."}
+    return {"ok": True, "kind": view.get("kind"), "say": view.get("say"), "_view": view}
+
+
+def _lookup_references(subject: str, *, expert: str, session_id: str) -> Dict[str, Any]:
+    got = references_for(subject)
+    if not got:
+        return {"found": 0, "note": "No open-licensed pictures found for that."}
+    return {"found": len(got.get("images") or []), "subject": got.get("subject"),
+            "extract": (got.get("extract") or "")[:600], "_references": got}
+
+
+def _standing_advice(*, expert: str, session_id: str) -> Dict[str, Any]:
+    items = standing_open(expert)
+    return {"count": len(items),
+            "advice": [{"statement": i["statement"], "kind": i["kind"],
+                        "invalidators": i.get("invalidators")} for i in items[:10]],
+            "note": "What you have already committed this person to. Do not contradict it silently."}
+
+
+def _current_time(*, expert: str, session_id: str) -> Dict[str, Any]:
+    now = dt.datetime.now()
+    return {"iso": now.isoformat(timespec="minutes"),
+            "spoken": now.strftime("%A %d %B %Y, %-I:%M %p").replace("AM", "am").replace("PM", "pm")}
+
+
+TOOLS: Dict[str, Tool] = {t.name: t for t in [
+    Tool("search_documents",
+         "Search the documents this person has uploaded (reports, results, notes). "
+         "Always try this before search_web when the question mentions 'my' anything.",
+         _obj(query=_str("What to look for, in plain words.", required=True)),
+         _search_documents, produces="sources"),
+
+    Tool("search_web",
+         "Search the live web. Only for things that change or that you cannot know: "
+         "today's news, prices, scores, a recent release. Never for general knowledge.",
+         _obj(query=_str("The search query.", required=True)),
+         _search_web, produces="sources"),
+
+    Tool("recall_memory",
+         "Look up what is known about this person from earlier conversations.",
+         _obj(query=_str("The subject to recall, e.g. 'medication' or 'training'.",
+                         required=True)),
+         _recall_memory),
+
+    Tool("set_reminder",
+         "Set a reminder. Use the person's own words for the time; they are parsed here.",
+         _obj(subject=_str("What to remind them to do, e.g. 'take the antibiotics'.",
+                           required=True),
+              when=_str("When, in their words: 'tonight at 9', 'in two hours', "
+                        "'tomorrow morning'.", required=True)),
+         _set_reminder),
+
+    Tool("list_reminders", "Everything currently on this person's reminder list.",
+         _obj(), _list_reminders),
+
+    Tool("show_in_page",
+         "Play or open something in the page beside the conversation: a song, a video, "
+         "a website, a map, a calendar event. Pass the request in the person's words.",
+         _obj(request=_str("The request, e.g. 'play beautiful now by zedd' or "
+                           "'open wikipedia'.", required=True)),
+         _show_in_page, produces="view"),
+
+    Tool("lookup_references",
+         "Fetch pictures and encyclopaedia links about a thing, to show beside the answer.",
+         _obj(subject=_str("The thing to illustrate, e.g. 'saturn'.", required=True)),
+         _lookup_references, produces="references"),
+
+    Tool("standing_advice",
+         "Read back the advice you have already given this person and are still watching.",
+         _obj(), _standing_advice),
+
+    Tool("current_time", "Today's date and the current time.", _obj(), _current_time),
+]}
+
+
+def schemas(names: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """The tool list as the model sees it."""
+    return [t.schema() for n, t in TOOLS.items() if names is None or n in names]
+
+
+def dispatch(name: str, arguments: str, *, expert: str, session_id: str) -> Dict[str, Any]:
+    """Run one tool call. Never raises: a failure is an observation.
+
+    `expert` and `session_id` are bound here rather than accepted from the
+    model — the model chooses what to do, never whose data to do it to."""
+    tool = TOOLS.get(name)
+    if tool is None:
+        return {"error": f"No tool called {name!r}. Available: {', '.join(TOOLS)}."}
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) and arguments.strip() else {}
+    except json.JSONDecodeError as exc:
+        return {"error": f"Arguments were not valid JSON ({exc.msg}). Send a JSON object."}
+    if not isinstance(args, dict):
+        return {"error": "Arguments must be a JSON object."}
+
+    wanted = set(tool.parameters.get("properties", {}))
+    missing = [k for k in tool.parameters.get("required", []) if not args.get(k)]
+    if missing:
+        return {"error": f"Missing required argument(s): {', '.join(missing)}."}
+    clean = {k: v for k, v in args.items() if k in wanted}
+    try:
+        return tool.run(**clean, expert=expert, session_id=session_id)
+    except Exception as exc:                       # network, provider, parsing
+        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
+
+def for_model(result: Dict[str, Any]) -> str:
+    """What the model sees back. Private keys (prefixed _) carry payloads for
+    the page, not for the model, and are stripped."""
+    shown = {k: v for k, v in (result or {}).items() if not k.startswith("_")}
+    text = json.dumps(shown, default=str)
+    return text if len(text) <= RESULT_CHARS else text[:RESULT_CHARS] + "…(truncated)"

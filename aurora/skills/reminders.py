@@ -43,8 +43,13 @@ _WORD_NUM = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4,
 _IN_DELAY = re.compile(
     r"\bin\s+(a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|"
     r"fourteen|\d{1,4})\s*(minutes?|mins?|hours?|hrs?|days?|weeks?|months?)\b", re.I)
+# Spoken times are as often words as digits — "call mum at six" is a
+# reminder, and used to parse as no time at all.
+_CLOCK_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+                "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+                "twelve": 12, "midday": 12, "noon": 12, "midnight": 0}
 _AT_CLOCK = re.compile(
-    r"\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.I)
+    r"\bat\s+(\d{1,2}|" + "|".join(_CLOCK_WORDS) + r")(?::(\d{2}))?\s*(am|pm)?\b", re.I)
 _TOMORROW = re.compile(r"\b(tomorrow|tonight|this evening|next week)\b", re.I)
 
 _PERSON = {"my": "your", "mine": "yours", "myself": "yourself",
@@ -101,7 +106,8 @@ def parse_reminder(text: str, now: Optional[dt.datetime] = None
             due = base
         clock = _AT_CLOCK.search(raw)
         if clock:
-            hour = int(clock.group(1))
+            spoken = clock.group(1).lower()
+            hour = _CLOCK_WORDS[spoken] if spoken in _CLOCK_WORDS else int(spoken)
             minute = int(clock.group(2) or 0)
             meridiem = (clock.group(3) or "").lower()
             if meridiem == "pm" and hour < 12:
@@ -112,8 +118,9 @@ def parse_reminder(text: str, now: Optional[dt.datetime] = None
                 # "tonight at 9" is 21:00. Without this the hour stayed 9,
                 # fell before now, and rolled to 9am tomorrow.
                 hour += 12
-            elif not meridiem and hour < 8:
+            elif not meridiem and hour < 8 and spoken not in ("midnight", "noon"):
                 hour += 12          # "at 7" almost always means the evening
+                                    # — but midnight is midnight.
             target = (due or now).replace(hour=min(hour, 23), minute=minute,
                                           second=0, microsecond=0)
             if target <= now:

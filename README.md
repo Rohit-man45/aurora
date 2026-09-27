@@ -1,9 +1,10 @@
 # Aurora
 
-A multimodal voice agent you talk to. It routes each turn to one of five
-specialists, remembers what matters about you across sessions, grounds
-answers in your own documents or the live web, and answers a good number of
-turns without calling a language model at all.
+A multimodal voice agent you talk to. It plans each turn — choosing and
+calling its own tools — routes it to one of five specialists, remembers what
+matters about you across sessions, grounds answers in your own documents or
+the live web, and answers a good number of turns without calling a language
+model at all.
 
 FastAPI + SQLite on the server, one self-contained page in the browser.
 No accounts, no cloud database, no OS permissions.
@@ -27,22 +28,26 @@ cp .env.example .env          # add one free API key
 | **Vision** | Describe, read, detect, and locate — the last with a grid → refine → verify pass, because a single "where is it?" prompt answers confidently and wrongly. |
 | **Browser-native actions** | "Play X", "open Y", "add this to my calendar" become things the page shows itself. Nothing touches the operating system, so it behaves identically on macOS, Windows, Android and iOS. |
 | **Voice both ways** | Web Speech in, neural TTS out, streamed so the first sentence is spoken while the rest is still being written. |
+| **Tool use, decided by the model** | Nine tools as JSON schemas; the model picks them, reads the results and decides again, up to four steps. "Play X and remind me to stretch" is two tools in an order nobody hard-coded. |
 
 ---
 
 ## The agent loop
 
-Every turn runs the same five phases ([`aurora/agent.py`](aurora/agent.py)):
+Every turn runs the same phases ([`aurora/agent.py`](aurora/agent.py)):
 
 ```
         ┌───────────┐
 input → │ perceive  │  text, a camera frame, a document → Turn
         ├───────────┤
-        │ shortcut  │  ── reminder? viewer? ──→ answered with no model call
+        │ shortcut  │  one plain request? answered with no model call at all
         ├───────────┤
         │  route    │  which specialist, which model  (hysteresis + emergency override)
         ├───────────┤
-        │ retrieve  │  memory · your documents · the web · reference images
+        │ retrieve  │  ┌─ plan ─────────────────────────────────┐
+        │           │  │ the model picks tools, calls them,     │
+        │           │  │ reads the results, decides again  ×4   │
+        │           │  └────────────────────────────────────────┘
         ├───────────┤
         │  compose  │  persona + protocol + context → one system instruction
         ├───────────┤
@@ -52,13 +57,44 @@ input → │ perceive  │  text, a camera frame, a document → Turn
         └───────────┘
 ```
 
-Two design decisions worth defending:
+### The planner ([`aurora/planner.py`](aurora/planner.py))
 
-**Not every turn needs a model.** `shortcut()` runs before anything else. A
-reminder is parsed with a regex and a viewer action is a lookup — both are
-instant, free, and impossible to hallucinate. "Remind me tonight at 9"
-resolves in about a millisecond; the same turn through an LLM costs a
-second, some tokens, and a chance of the wrong date.
+Nine tools are described to the model as JSON schemas
+([`aurora/tools.py`](aurora/tools.py)); it chooses which to call, sees the
+results, and decides again — up to four steps or twelve seconds.
+
+```
+"play beautiful now by zedd and remind me to stretch in 20 minutes"
+
+  tool  show_in_page  {"request": "play beautiful now by zedd"}   1200ms ✓
+  tool  set_reminder  {"subject": "stretch", "when": "in 20 minutes"}  2ms ✓
+  →  the song plays, the reminder is set, the reply mentions both
+                                                        2.8s end to end
+```
+
+One sentence, two tools, in an order nobody hard-coded. That compound case
+was silently *wrong* before the planner existed — the pattern matcher took
+the whole string and searched YouTube for "beautiful now by zedd and remind
+me to stretch in 20 minutes".
+
+Three decisions in it worth defending:
+
+- **The planner gathers; the expert speaks.** The loop stops as soon as the
+  model wants no more tools — it never writes the reply. The answer is still
+  streamed by the specialist with the observations in context, so persona,
+  protocol and voice latency are unchanged.
+- **It runs on a fast model, not the best one.** Picking `search_documents`
+  over `search_web` is an easy call; a 600ms model makes it as well as a 2s one.
+- **It is bounded.** `MAX_STEPS = 4`, a wall clock, and every call in the
+  trace. "What stops it looping?" should have a number as its answer.
+
+The cost is honest: **~600ms on turns that need no tools.** `AURORA_PLANNER=0`
+turns it off if you want to hear the difference.
+
+**Not every turn needs a model at all.** `shortcut()` runs before the planner.
+A single plain "remind me tonight at 9" is a regex and a `datetime` — about a
+millisecond, no tokens, no chance of a wrong date. Two requests in one
+sentence go to the planner instead; one request takes the fast path.
 
 **Every turn explains itself.** Each phase writes to a `Trace` — the route
 scores, what was retrieved, which models were attempted, where the time
@@ -98,15 +134,17 @@ aurora/
   learning.py     corrections → rules
   prompt.py       how the system instruction is assembled
   agent.py        the loop
+  tools.py        the 9 tools the model can call, as JSON schemas
+  planner.py      the tool-calling loop: decide → call → observe → decide
   skills/         reminders · viewer · library · web · references
                   vision · documents · standing advice · handover
   api/            system · chat · skills · mind
   app.py          create_app()
-tests/            73 tests, no network, ~2s
+tests/            100 tests, no network, ~6s
 ```
 
 Layers point one way only: `config → db → llm → experts/router →
-memory/learning → skills → prompt → agent → api → app`. There are no import
+memory/learning → skills → tools → planner → prompt → agent → api → app`. There are no import
 cycles, which is what makes it possible to read any one file on its own.
 
 ---
@@ -128,7 +166,7 @@ next one takes the turn and the person never sees it.
 | `POST /api/chat` | one turn, answered in full (used for uploads) |
 | `POST /api/chat/stream` | one turn, streamed as server-sent events |
 | `GET /api/trace` | what the agent decided, last 10 turns |
-| `GET /api/skills` | the capability registry |
+| `GET /api/skills` | the capability registry, and the tools the model is offered |
 | `GET /api/health` | readiness, active engine, provider status |
 | `GET /docs` | the generated OpenAPI browser |
 

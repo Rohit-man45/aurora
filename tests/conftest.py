@@ -11,6 +11,10 @@ import os
 import tempfile
 
 os.environ["AURORA_TEST_DB"] = os.path.join(tempfile.mkdtemp(prefix="aurora-test-"), "test.db")
+# The planner talks to a provider. Tests that exercise it script the model
+# instead (tests/test_planner.py), so it is off by default and the suite
+# stays offline and fast.
+os.environ["AURORA_PLANNER"] = "0"
 
 import pytest                                    # noqa: E402
 from fastapi.testclient import TestClient        # noqa: E402
