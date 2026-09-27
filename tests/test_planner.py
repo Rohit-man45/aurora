@@ -41,7 +41,7 @@ def fake_model(monkeypatch):
     def install(script):
         fake = FakeCompletions(script)
         monkeypatch.setattr(planner, "planner_models", lambda: ["groq:fake"])
-        monkeypatch.setattr(planner, "oa_client",
+        monkeypatch.setattr(planner, "llm_client",
                             lambda provider: SimpleNamespace(chat=SimpleNamespace(completions=fake)))
         return fake
     return install
@@ -115,7 +115,7 @@ def test_a_provider_that_fails_does_not_fail_the_turn(monkeypatch):
     def explode(provider):
         raise RuntimeError("provider down")
 
-    monkeypatch.setattr(planner, "oa_client", explode)
+    monkeypatch.setattr(planner, "llm_client", explode)
     out = run()
     assert out.calls == [] and out.stopped.startswith("error")
 

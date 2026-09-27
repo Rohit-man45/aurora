@@ -39,7 +39,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from aurora import tools as toolbox
-from aurora.llm import CATALOG, oa_client, split_ref
+from aurora.llm import CATALOG, split_ref
+from aurora.llm import client as llm_client
 
 # The budget. Four steps is enough for "find it, check it, act on it" and
 # short enough that a confused model cannot spend a spoken turn thinking.
@@ -106,7 +107,7 @@ def planner_models() -> List[str]:
     ready = []
     for ref in sorted(refs, key=lambda r: CATALOG[r].get("rank", 99)):
         try:
-            oa_client(split_ref(ref)[0])
+            llm_client(split_ref(ref)[0])
         except Exception:
             continue
         ready.append(ref)
@@ -166,7 +167,7 @@ def plan_iter(text: str, *, expert: str, session_id: str,
             break
         try:
             provider, mid = split_ref(ref)
-            resp = oa_client(provider).chat.completions.create(
+            resp = llm_client(provider).chat.completions.create(
                 model=mid, messages=messages, tools=schemas,
                 tool_choice="auto", temperature=0)
         except Exception as exc:

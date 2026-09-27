@@ -192,7 +192,7 @@ def _ask_specialist(specialist: str, question: str, *,
     last = ""
     for ref in chain[:2]:
         try:
-            text, _usage = run_model(ref, question, system_instruction=system,
+            text, _usage = run_model(ref, question, system=system,
                                      temperature=0.4)
             if text.strip():
                 return {"specialist": EXPERTS[target]["name"], "field": EXPERTS[target]["title"],

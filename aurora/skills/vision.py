@@ -13,10 +13,10 @@ import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from fastapi import HTTPException
 
+from aurora import llm
 from aurora.llm import (
     CATALOG,
-    _dead_models,
-    _types,
+    is_dead,
     friendly_error,
     is_exhausted,
     list_models,
@@ -62,7 +62,7 @@ def vision_models(preferred: Optional[str] = None) -> List[str]:
     chain: List[str] = []
 
     def add(ref: Optional[str]) -> None:
-        if not ref or ref in chain or ref in _dead_models or is_exhausted(ref):
+        if not ref or ref in chain or is_dead(ref) or is_exhausted(ref):
             return
         provider, _ = split_ref(ref)
         if not provider_ready(provider):
@@ -291,11 +291,8 @@ def _crop_norm(img: Any, box: Sequence[float], pad: float = 0.0,
 
 
 def _ask_json(data: bytes, prompt: str, chain: List[str]) -> Optional[Dict[str, Any]]:
-    types = _types()
-    contents = [types.Content(role="user", parts=[
-        types.Part.from_text(text=prompt),
-        types.Part.from_bytes(data=data, mime_type="image/jpeg")])]
-    for ref in [m for m in chain if m not in _dead_models and not is_exhausted(m)]:
+    contents = [llm.user(prompt, image=data)]
+    for ref in [m for m in chain if not is_dead(m) and not is_exhausted(m)]:
         try:
             text, _ = run_model(ref, contents, temperature=0.05, json_mode=True)
             match = re.search(r"\{[\s\S]*\}", text or "")

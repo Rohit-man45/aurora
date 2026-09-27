@@ -20,7 +20,8 @@ from aurora.learning import fetch_rules
 from aurora.llm import (
     CATALOG,
     PROVIDERS,
-    _dead_models,
+    dead_models,
+    is_dead,
     fastest_model,
     list_models,
     pretty_model,
@@ -69,7 +70,7 @@ def models(refresh: bool = False) -> Dict[str, Any]:
     available: List[Dict[str, str]] = [
         {"id": ref, "label": pretty_model(ref)}
         for ref in sorted(CATALOG, key=lambda r: (CATALOG[r]["rank"], r))
-        if provider_ready(split_ref(ref)[0]) and ref not in _dead_models
+        if provider_ready(split_ref(ref)[0]) and not is_dead(ref)
     ]
     if provider_ready("gemini"):
         try:
@@ -86,7 +87,7 @@ def models(refresh: bool = False) -> Dict[str, Any]:
         "fastest": fastest,
         "models": available,
         "count": len(available),
-        "retired": sorted(_dead_models),
+        "retired": dead_models(),
     }
 
 

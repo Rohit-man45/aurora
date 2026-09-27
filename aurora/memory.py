@@ -24,15 +24,8 @@ from aurora.learning import (
     open_signals,
     replace_rules,
 )
-from aurora.llm import (
-    _types,
-    candidate_models,
-    friendly_error,
-    generate_json,
-    get_client,
-    is_retryable,
-    response_text,
-)
+from aurora import llm
+from aurora.llm import generate_json
 from aurora.router import expert_or_default
 
 
@@ -50,8 +43,6 @@ from aurora.router import expert_or_default
 # prompt. Embedding runs on a different quota from generation, so this costs
 # nothing against the daily request budget.
 
-EMBED_MODELS = ("gemini-embedding-001", "gemini-embedding-2", "text-embedding-004")
-EMBED_DIM_TARGET = 768          # smaller vectors: less to store, faster to score
 # Measured on this embedding model: contradictions score HIGHER than
 # paraphrases ("prefers metric"/"prefers imperial" = 0.924, but
 # "prefers metric"/"uses kg and cm" = 0.722). Cosine measures topical
@@ -73,31 +64,12 @@ MEM_RELEVANT = 0.60
 MEM_KEEP_ALL_BELOW = 4         # a store this small is cheaper to inject whole
 MEM_FLOOR = 0.20
 
-_embed_model: Optional[str] = None
 _query_vec_cache: Dict[str, List[float]] = {}
 
 
 def embed_texts(texts: List[str]) -> List[Optional[List[float]]]:
-    """Embed a batch, tolerating an unavailable embedding model."""
-    global _embed_model
-    if not texts:
-        return []
-    try:
-        client = get_client()
-    except Exception:
-        return [None] * len(texts)
-    types = _types()
-    order = ([_embed_model] if _embed_model else []) + [m for m in EMBED_MODELS
-                                                        if m != _embed_model]
-    for model in order:
-        try:
-            cfg = types.EmbedContentConfig(output_dimensionality=EMBED_DIM_TARGET)
-            resp = client.models.embed_content(model=model, contents=texts, config=cfg)
-            _embed_model = model
-            return [list(e.values) for e in resp.embeddings]
-        except Exception:
-            continue
-    return [None] * len(texts)
+    """Embedding vectors for a batch (Nones if embeddings are unavailable)."""
+    return llm.embed(texts)
 
 
 def pack_vec(v: Optional[List[float]]) -> Optional[bytes]:
@@ -225,30 +197,10 @@ def reconcile_memories(expert: str) -> Dict[str, Any]:
             _conn.commit()
         return {"status": "no_candidates"}
 
-    types = _types()
-    try:
-        client = get_client()
-    except Exception:
-        return {"status": "unavailable"}
-    config = types.GenerateContentConfig(
-        temperature=0.0,
-        response_mime_type="application/json",
-        system_instruction="You judge whether two statements agree, conflict, or are independent. JSON only.",
-        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-    )
-    text = None
-    for candidate in candidate_models():
-        try:
-            resp = client.models.generate_content(
-                model=candidate,
-                contents=RECONCILE_PROMPT.format(pairs="\n".join(pairs)),
-                config=config)
-            text = response_text(resp)
-            break
-        except Exception as exc:
-            friendly_error(exc, candidate)
-            if not is_retryable(exc):
-                break
+    text = generate_json(
+        RECONCILE_PROMPT.format(pairs="\n".join(pairs)),
+        "You judge whether two statements agree, conflict, or are independent. JSON only.",
+        temperature=0.0)
     if not text:
         return {"status": "unavailable"}
     try:

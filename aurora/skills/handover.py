@@ -110,7 +110,7 @@ def handover_note(session_id: str, expert: Optional[str] = None) -> Dict[str, An
         try:
             text, _ = run_model(
                 ref, prompt,
-                system_instruction=("You write concise, factual handover notes for "
+                system=("You write concise, factual handover notes for "
                                     "professionals. Plain text only. Never invent "
                                     "a detail that is not in the source."),
                 temperature=0.15)

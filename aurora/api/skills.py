@@ -10,7 +10,8 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from aurora.config import DEFAULT_MODEL
 from aurora.db import _conn, _db_lock
 from aurora.experts import DEFAULT_EXPERT
-from aurora.llm import _types, bump_quota, friendly_error, run_model
+from aurora import llm
+from aurora.llm import bump_quota, friendly_error, run_model
 from aurora.skills.documents import process_document
 from aurora.skills.handover import handover_note
 from aurora.skills.library import library_add, library_list, library_remove, library_search
@@ -111,11 +112,7 @@ async def vision(request: Request) -> Dict[str, Any]:
     if mode == "analyze" and target.strip():
         prompt = (DESCRIBE_PROMPT + " Then answer this specifically, using only "
                   f"what is visible: {target.strip()}")
-    types = _types()
-    contents = [types.Content(role="user", parts=[
-        types.Part.from_text(text=prompt),
-        types.Part.from_bytes(data=_img_bytes(_img_open(raw)), mime_type="image/jpeg"),
-    ])]
+    contents = [llm.user(prompt, image=_img_bytes(_img_open(raw)))]
     text, usage, used = "", {}, None
     last = None
     for ref in vision_models():

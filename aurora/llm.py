@@ -1,9 +1,17 @@
-"""The model layer: providers, the catalogue, and failover.
+"""Talking to language models.
 
-One call site (`generate` / `stream_model`) hides three providers behind an
-OpenAI-shaped interface plus Gemini's own SDK. `candidate_models` builds the
-chain to try — the expert's preferred model first, then by measured latency,
-skipping anything rate-limited — so a 429 is invisible to the person."""
+Aurora uses three free providers: Gemini, Groq and OpenRouter. All three
+speak the OpenAI chat format, so there is one client, one message shape and
+one failover loop:
+
+    messages = [llm.system("You are…"), llm.user("hello", image=jpeg_bytes)]
+    reply    = llm.generate(messages, model)        # buffered, with failover
+    for text, usage in llm.stream_model(ref, messages): ...
+    vectors  = llm.embed(["some text"])
+
+When a model fails with something temporary (a rate limit, an outage), the
+next model in the chain answers instead and the person never sees an error.
+"""
 
 from __future__ import annotations
 
@@ -12,202 +20,24 @@ import datetime as dt
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+import httpx
 from fastapi import HTTPException
+from openai import OpenAI
 
 from aurora.config import DAILY_QUOTA, DEFAULT_MODEL, PROVIDER_QUOTA
 from aurora.db import _conn, _db_lock
 
 
-def bump_quota(model: str, tokens: int) -> Dict[str, int]:
-    day = dt.date.today().isoformat()
-    with _db_lock:
-        _conn.execute(
-            "INSERT INTO quota_usage (model, day, requests, tokens) VALUES (?, ?, 1, ?) "
-            "ON CONFLICT(model, day) DO UPDATE SET "
-            "requests = requests + 1, tokens = tokens + excluded.tokens",
-            (model, day, tokens),
-        )
-        _conn.commit()
-        row = _conn.execute(
-            "SELECT requests, tokens FROM quota_usage WHERE model = ? AND day = ?",
-            (model, day),
-        ).fetchone()
-    used = int(row["requests"]) if row else 0
-    # The live payload must use the same per-provider ceiling the snapshot does,
-    # or the HUD ring reads a Groq model against Gemini's 20-a-day limit.
-    limit = PROVIDER_QUOTA.get(split_ref(model)[0], DAILY_QUOTA)
-    return {
-        "model": model,
-        "requests_used": used,
-        "requests_limit": limit,
-        "requests_remaining": max(0, limit - used),
-        "tokens_today": int(row["tokens"]) if row else 0,
-    }
-
-
-def quota_snapshot(model: str) -> Dict[str, Any]:
-    day = dt.date.today().isoformat()
-    with _db_lock:
-        row = _conn.execute(
-            "SELECT requests, tokens FROM quota_usage WHERE model = ? AND day = ?",
-            (model, day),
-        ).fetchone()
-    used = int(row["requests"]) if row else 0
-    dead = is_exhausted(model)
-    limit = PROVIDER_QUOTA.get(split_ref(model)[0], DAILY_QUOTA)
-    return {
-        "model": model,
-        "requests_limit": limit,
-        "requests_used": used,
-        # Once the provider refuses, remaining is zero regardless of the local count.
-        "requests_remaining": 0 if dead else max(0, limit - used),
-        "exhausted": dead,
-        "tokens_today": int(row["tokens"]) if row else 0,
-    }
-
-
 # --------------------------------------------------------------------------- #
-# Gemini client
+# Providers and models
 # --------------------------------------------------------------------------- #
 
-_client: Any = None
-_model_cache: Tuple[float, List[Dict[str, str]]] = (0.0, [])
-
-# models.list() happily advertises models that 404 on generateContent (every ID
-# this project originally shipped with is in that state). Rather than burn daily
-# quota pre-probing all of them, the selector learns which are dead from real
-# failures and prunes them.
-_dead_models: set = set()
-
-# Models Google has refused today, keyed by ISO date. This is the real quota
-# signal — the local request counter only knows about calls this app made,
-# so it drifts from Google's view the moment anything else uses the key.
-_exhausted: Dict[str, set] = {}
-
-
-def mark_exhausted(model: str) -> None:
-    _exhausted.setdefault(dt.date.today().isoformat(), set()).add(model)
-
-
-def is_exhausted(model: str) -> bool:
-    return model in _exhausted.get(dt.date.today().isoformat(), set())
-
-
-def next_available_model(exclude: Optional[str] = None) -> Optional[str]:
-    """The next model that is neither retired nor known-exhausted today."""
-    try:
-        for entry in list_models():
-            mid = entry["id"]
-            if mid == exclude or is_exhausted(mid) or mid in _dead_models:
-                continue
-            return mid
-    except Exception:
-        pass
-    return None
-
-
-def get_client() -> Any:
-    global _client
-    if _client is not None:
-        return _client
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "GEMINI_API_KEY is not set. Copy .env.example to .env and add your "
-                "key, or run: export GEMINI_API_KEY=..."
-            ),
-        )
-    try:
-        from google import genai
-
-        _client = genai.Client(api_key=api_key)
-    except HTTPException:
-        raise
-    except Exception as exc:  # pragma: no cover - depends on local install
-        raise HTTPException(
-            status_code=503, detail=f"Could not initialise the Gemini client: {exc}"
-        ) from exc
-    return _client
-
-
-def _types() -> Any:
-    from google.genai import types
-
-    return types
-
-
-def _model_cache_invalidate() -> None:
-    global _model_cache
-    _model_cache = (0.0, [])
-
-
-def pretty_model(name: str) -> str:
-    """Human label for a model reference from any provider."""
-    head, sep, rest = name.partition(":")
-    if sep and head in PROVIDERS:
-        tail = rest.split("/")[-1].removesuffix(":free")
-        return f"{PROVIDERS[head]['label']} · {tail}"
-    return " ".join(w.capitalize() for w in name.replace("models/", "").split("-"))
-
-
-def list_models(force: bool = False) -> List[Dict[str, str]]:
-    """Live model list for the selector. Hardcoding IDs here ages badly — every
-    model this project originally targeted has since been retired."""
-    global _model_cache
-    ts, cached = _model_cache
-    if cached and not force and (time.time() - ts) < 600:
-        return cached
-
-    client = get_client()
-    out: List[Dict[str, str]] = []
-    try:
-        for m in client.models.list():
-            name = (m.name or "").replace("models/", "")
-            actions = getattr(m, "supported_actions", None) or []
-            if actions and "generateContent" not in actions:
-                continue
-            # Chat-capable text/multimodal families only.
-            if not name.startswith("gemini"):
-                continue
-            if any(k in name for k in ("embedding", "tts", "image", "transcribe",
-                                       "computer-use", "robotics")):
-                continue
-            if name in _dead_models:
-                continue
-            out.append({"id": name, "label": pretty_model(name)})
-    except Exception as exc:  # pragma: no cover - network dependent
-        raise HTTPException(
-            status_code=502, detail=f"Could not list models: {str(exc)[:200]}"
-        ) from exc
-
-    def rank(entry: Dict[str, str]) -> Tuple[int, str]:
-        n = entry["id"]
-        if n.endswith("-latest"):
-            return (0, n)
-        if "preview" in n:
-            return (2, n)
-        return (1, n)
-
-    out.sort(key=rank)
-    _model_cache = (time.time(), out)
-    return out
-
-# --------------------------------------------------------------------------- #
-# Multi-provider model layer
-#
-# Aurora runs on free tiers only. No single free tier is both fast enough for
-# voice and generous enough for daily use, so the app pools three of them and
-# fails over between them silently. Keys are optional: a provider whose key is
-# absent is simply skipped, so the app still runs on Gemini alone.
-# --------------------------------------------------------------------------- #
-
-PROVIDERS: Dict[str, Dict[str, Any]] = {
+PROVIDERS: Dict[str, Dict[str, str]] = {
     "gemini": {
         "env": "GEMINI_API_KEY",
-        "base_url": None,
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
         "label": "Google AI Studio",
         "keys_url": "https://aistudio.google.com/apikey",
     },
@@ -225,64 +55,44 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
     },
 }
 
-# Free models, verified against each provider's live catalogue.
-# rank: lower is faster. Groq's free tier is the fastest inference available
-# anywhere at $0 (1,000 requests/day per model) but every free chat model there
-# is text-only, so vision always lands on OpenRouter or Gemini.
+# The non-Gemini models we use, and what each can do. `rank` is measured
+# first-token latency order (lower is faster). Gemini models are discovered
+# live from the API instead of being listed here.
 CATALOG: Dict[str, Dict[str, Any]] = {
-    # Ranks are measured first-token latency on this project's own key, not
-    # guesses from parameter counts. Groq is where the speed is; every free
-    # chat model there is text-only, so camera turns route to Gemini.
-    "groq:qwen/qwen3.8-27b":                            {"vision": False, "json": True, "tools": False, "rank": 0},   # 434ms
-    "groq:openai/gpt-oss-20b":                          {"vision": False, "json": True, "tools": True,  "rank": 1},   # 598ms
-    "groq:openai/gpt-oss-120b":                         {"vision": False, "json": True, "tools": True,  "rank": 3},   # 1443ms, strongest
-    # Ranked past GEMINI_RANK: reliable but slow (1.7-2.2s text, 4.1s vision),
-    # so it sits behind Gemini and serves as the deep-context tier.
-    "openrouter:dots-studio/dots-3-note-preview:free":  {"vision": True,  "json": True, "tools": True,  "rank": 20},
+    "groq:qwen/qwen3.8-27b":                           {"vision": False, "json": True, "tools": False, "rank": 0},
+    "groq:openai/gpt-oss-20b":                         {"vision": False, "json": True, "tools": True,  "rank": 1},
+    "groq:openai/gpt-oss-120b":                        {"vision": False, "json": True, "tools": True,  "rank": 3},
+    "openrouter:dots-studio/dots-3-note-preview:free": {"vision": True,  "json": True, "tools": True,  "rank": 20},
 }
 
-# "tools": the model accepts a tools=[...] request. Not a given on free tiers —
-# the fastest model in this table answers one with a 400, which is why the
-# planner has its own chain (planner.planner_models).
-
-# Catalog entries ranked above this come before Gemini in a chain; entries
-# ranked below it come after.
+# Catalogue models ranked below this are tried before Gemini, the rest after.
 GEMINI_RANK = 10
 
-# Measured and rejected — kept here so they are not re-added by mistake:
-#   thinkingmachines/inkling(-small):free  403, "only available on agentic harnesses"
-#   google/gemma-4-26b-a4b-it:free         429 on every attempt (shared Google pool);
-#   google/gemma-4-31b-it:free             a direct Gemini key is strictly better
-#   nvidia/nemotron-3-super-120b-a12b:free 9.1s then upstream errors
-#   qwen/qwen3.6-27b (Groq)                fastest raw (244ms) but streams its
-#     scratchpad as ordinary content and emits the opening <think> only some of
-#     the time, so no filter can reliably catch it before Aurora speaks it
-#     aloud. qwen3.8-27b is clean at 434ms.
-
-# Each expert leads with the model that suits its personality; the rest of the
-# chain is filled in by capability and speed.
+# Each specialist leads with the model that suits it best.
 EXPERT_MODELS: Dict[str, List[str]] = {
     "allrounder": ["groq:qwen/qwen3.8-27b", "groq:openai/gpt-oss-20b"],
     "health":     ["groq:openai/gpt-oss-120b", "groq:openai/gpt-oss-20b"],
     "fitness":    ["groq:openai/gpt-oss-20b", "groq:qwen/qwen3.8-27b"],
     "mindful":    ["groq:qwen/qwen3.8-27b", "groq:openai/gpt-oss-20b"],
-    "teacher":    ["groq:openai/gpt-oss-120b",
-                   "openrouter:dots-studio/dots-3-note-preview:free"],
+    "teacher":    ["groq:openai/gpt-oss-120b", "openrouter:dots-studio/dots-3-note-preview:free"],
 }
+
+EMBED_MODEL = "gemini-embedding-001"
+EMBED_DIMS = 768
 
 
 def split_ref(ref: str) -> Tuple[str, str]:
     """'groq:openai/gpt-oss-120b' -> ('groq', 'openai/gpt-oss-120b').
-    OpenRouter ids contain their own colon ( ':free' ), so only the first
-    segment is treated as a provider, and only when it names a known one.
-    A bare id is a Gemini id, which keeps every stored model name working."""
-    head, sep, rest = ref.partition(":")
-    if sep and head in PROVIDERS:
-        return head, rest
+
+    A bare id such as 'gemini-flash-latest' is a Gemini model."""
+    provider, sep, model = ref.partition(":")
+    if sep and provider in PROVIDERS:
+        return provider, model
     return "gemini", ref
 
 
 def provider_ready(provider: str) -> bool:
+    """True when this provider's API key is set."""
     spec = PROVIDERS.get(provider)
     return bool(spec and os.getenv(spec["env"], "").strip())
 
@@ -291,501 +101,463 @@ def ready_providers() -> List[str]:
     return [p for p in PROVIDERS if provider_ready(p)]
 
 
-_oa_clients: Dict[str, Any] = {}
+def pretty_model(ref: str) -> str:
+    """'groq:openai/gpt-oss-20b' -> 'Groq · gpt-oss-20b'."""
+    provider, model = split_ref(ref)
+    if provider == "gemini":
+        return " ".join(word.capitalize() for word in model.split("-"))
+    name = model.split("/")[-1].removesuffix(":free")
+    return f"{PROVIDERS[provider]['label']} · {name}"
 
 
-def oa_client(provider: str) -> Any:
-    """OpenAI-compatible client for Groq / OpenRouter. Retries are disabled
-    because the model chain is the retry strategy — waiting inside the SDK
-    would add latency to a turn another provider could already be answering."""
-    cached = _oa_clients.get(provider)
-    if cached is not None:
-        return cached
-    from openai import OpenAI
+# --------------------------------------------------------------------------- #
+# The client
+# --------------------------------------------------------------------------- #
 
+_clients: Dict[str, OpenAI] = {}
+
+
+def client(provider: str) -> OpenAI:
+    """One OpenAI-compatible client per provider, created on first use.
+
+    Retries are off because the model chain is the retry strategy, and the
+    timeouts are short so a stalled provider fails over quickly."""
+    if provider in _clients:
+        return _clients[provider]
     spec = PROVIDERS[provider]
     key = os.getenv(spec["env"], "").strip()
     if not key:
         raise RuntimeError(f"{spec['env']} is not set")
-    import httpx
-
-    # A stalled provider must not hold a spoken turn hostage. The SDK default
-    # (10 minutes) and even a flat 60s are both far past the point where failing
-    # over to the next model would already have answered — one request was
-    # observed hanging ~60s before returning. Connect and first-read are the
-    # two that matter for time-to-first-token.
-    kwargs: Dict[str, Any] = {
-        "api_key": key,
-        "timeout": httpx.Timeout(connect=3.0, read=12.0, write=10.0, pool=3.0),
-        "max_retries": 0,
-    }
-    if spec["base_url"]:
-        kwargs["base_url"] = spec["base_url"]
-    if provider == "openrouter":
-        kwargs["default_headers"] = {
-            "HTTP-Referer": "http://127.0.0.1:8000", "X-Title": "Aurora"}
-    client = OpenAI(**kwargs)
-    _oa_clients[provider] = client
-    return client
+    headers = {"HTTP-Referer": "http://127.0.0.1:8000", "X-Title": "Aurora"} if provider == "openrouter" else None
+    _clients[provider] = OpenAI(
+        api_key=key,
+        base_url=spec["base_url"],
+        timeout=httpx.Timeout(connect=3.0, read=20.0, write=10.0, pool=3.0),
+        max_retries=0,
+        default_headers=headers,
+    )
+    return _clients[provider]
 
 
-def to_openai_messages(contents: Any,
-                       system_instruction: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Translate google-genai Content objects into OpenAI chat messages so the
-    same conversation can be replayed against any provider."""
-    msgs: List[Dict[str, Any]] = []
-    if system_instruction:
-        msgs.append({"role": "system", "content": system_instruction})
-    if isinstance(contents, str):
-        msgs.append({"role": "user", "content": contents})
-        return msgs
-    items = contents if isinstance(contents, (list, tuple)) else [contents]
-    for item in items:
-        if isinstance(item, str):
-            msgs.append({"role": "user", "content": item})
-            continue
-        role = "assistant" if getattr(item, "role", "user") == "model" else "user"
-        blocks: List[Dict[str, Any]] = []
-        for part in (getattr(item, "parts", None) or []):
-            txt = getattr(part, "text", None)
-            if txt:
-                blocks.append({"type": "text", "text": txt})
-                continue
-            inline = getattr(part, "inline_data", None)
-            data = getattr(inline, "data", None) if inline is not None else None
-            if not data:
-                continue
-            mime = getattr(inline, "mime_type", "") or "image/jpeg"
-            if not mime.startswith("image/"):
-                # PDFs and .docx are handed to these providers as extracted
-                # text; only Gemini reads the raw bytes, and native_doc keeps
-                # those turns on Gemini.
-                continue
-            b64 = base64.b64encode(data).decode("ascii")
-            blocks.append({"type": "image_url",
-                           "image_url": {"url": f"data:{mime};base64,{b64}"}})
-        if not blocks:
-            continue
-        if len(blocks) == 1 and blocks[0]["type"] == "text":
-            msgs.append({"role": role, "content": blocks[0]["text"]})
-        else:
-            msgs.append({"role": role, "content": blocks})
-    return msgs
+# --------------------------------------------------------------------------- #
+# Messages
+# --------------------------------------------------------------------------- #
+
+def system(text: str) -> Dict[str, Any]:
+    return {"role": "system", "content": text}
 
 
-def _oa_usage(raw: Any) -> Dict[str, int]:
-    if raw is None:
-        return {"prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+def assistant(text: str) -> Dict[str, Any]:
+    return {"role": "assistant", "content": text}
+
+
+def user(text: str, image: Optional[bytes] = None,
+         attachment: Optional[Tuple[bytes, str]] = None) -> Dict[str, Any]:
+    """A user message, optionally with a JPEG image or another attachment
+    (raw bytes and a mime type, e.g. a PDF — only Gemini reads those)."""
+    if image is None and attachment is None:
+        return {"role": "user", "content": text}
+    parts: List[Dict[str, Any]] = [{"type": "text", "text": text}]
+    if image is not None:
+        parts.append(_data_part(image, "image/jpeg"))
+    if attachment is not None:
+        parts.append(_data_part(*attachment))
+    return {"role": "user", "content": parts}
+
+
+def _data_part(data: bytes, mime: str) -> Dict[str, Any]:
+    url = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+def _as_messages(messages: Any, system_text: Optional[str]) -> List[Dict[str, Any]]:
+    """Accept a plain string or a message list, and put the system text first."""
+    if isinstance(messages, str):
+        messages = [user(messages)]
+    if system_text:
+        return [system(system_text)] + list(messages)
+    return list(messages)
+
+
+def _usage(raw: Any) -> Dict[str, int]:
     prompt = int(getattr(raw, "prompt_tokens", 0) or 0)
     output = int(getattr(raw, "completion_tokens", 0) or 0)
-    return {"prompt_tokens": prompt, "output_tokens": output,
-            "total_tokens": int(getattr(raw, "total_tokens", 0) or (prompt + output))}
+    total = int(getattr(raw, "total_tokens", 0) or (prompt + output))
+    return {"prompt_tokens": prompt, "output_tokens": output, "total_tokens": total}
 
 
-THINK_OPEN, THINK_CLOSE = "<think>", "</think>"
-_THINK_RE = re.compile(r"<think>.*?</think>\s*", re.S)
+# --------------------------------------------------------------------------- #
+# Calling a model
+# --------------------------------------------------------------------------- #
+
+THINK = re.compile(r"<think>.*?</think>\s*", re.S)
 
 
-def strip_reasoning(pieces):
-    """Suppress <think>…</think> spans in a token stream.
+def run_model(ref: str, messages: Any, system: Optional[str] = None,
+              temperature: float = 0.8, json_mode: bool = False) -> Tuple[str, Dict[str, int]]:
+    """One call to one model. Returns (text, usage). Raises on failure."""
+    provider, model = split_ref(ref)
+    kwargs: Dict[str, Any] = {
+        "model": model,
+        "messages": _as_messages(messages, system),
+        "temperature": temperature,
+    }
+    if json_mode:
+        kwargs["response_format"] = {"type": "json_object"}
+    resp = client(provider).chat.completions.create(**kwargs)
+    text = resp.choices[0].message.content if resp.choices else ""
+    return THINK.sub("", text or "").strip(), _usage(resp.usage)
 
-    Some reasoning models (Groq's qwen3.6 among them) emit their scratchpad as
-    ordinary content. Aurora speaks every token aloud, so leaking it would have
-    the assistant read its own reasoning out loud. Tags can straddle chunk
-    boundaries, so the tail of each chunk is held back until it cannot be the
-    start of a tag."""
-    hold = ""
+
+def stream_model(ref: str, messages: Any, system: Optional[str] = None,
+                 temperature: float = 0.8) -> Iterator[Tuple[Optional[str], Optional[Dict[str, int]]]]:
+    """Stream one model's reply as (text_piece, usage) pairs.
+
+    usage is None on every piece except the last one that carries it."""
+    provider, model = split_ref(ref)
+    stream = client(provider).chat.completions.create(
+        model=model,
+        messages=_as_messages(messages, system),
+        temperature=temperature,
+        stream=True,
+        stream_options={"include_usage": True},
+    )
+
+    def pieces() -> Iterator[Tuple[Optional[str], Optional[Dict[str, int]]]]:
+        for chunk in stream:
+            # OpenRouter reports a rate limit that arrives mid-stream as an
+            # error chunk rather than an HTTP status.
+            if getattr(chunk, "error", None):
+                raise RuntimeError(f"429 mid-stream: {chunk.error}")
+            if chunk.choices:
+                choice = chunk.choices[0]
+                if choice.finish_reason == "error":
+                    raise RuntimeError("429 mid-stream: upstream provider error")
+                if choice.delta and choice.delta.content:
+                    yield choice.delta.content, None
+            if chunk.usage is not None:
+                yield None, _usage(chunk.usage)
+
+    yield from strip_reasoning(pieces())
+
+
+def strip_reasoning(pieces: Iterator[Tuple[Optional[str], Any]]) -> Iterator[Tuple[Optional[str], Any]]:
+    """Drop <think>…</think> blocks from a token stream.
+
+    Some models write their private reasoning as ordinary text, and Aurora
+    reads every word aloud. A tag can be split across two chunks, so the end
+    of each chunk is held back until it can no longer be the start of one."""
+    OPEN, CLOSE = "<think>", "</think>"
+    keep = len(CLOSE) - 1
+    buffer = ""
     thinking = False
-    keep = max(len(THINK_OPEN), len(THINK_CLOSE)) - 1
+
     for piece, usage in pieces:
         if piece is None:
             yield None, usage
             continue
-        hold += piece
-        out = []
-        while hold:
+        buffer += piece
+        out = ""
+        while buffer:
             if thinking:
-                end = hold.find(THINK_CLOSE)
+                end = buffer.find(CLOSE)
                 if end < 0:
-                    # Keep only enough to recognise a split closing tag.
-                    hold = hold[-keep:] if len(hold) > keep else hold
+                    buffer = buffer[-keep:]          # wait for the rest of the tag
                     break
-                hold = hold[end + len(THINK_CLOSE):].lstrip()
+                buffer = buffer[end + len(CLOSE):].lstrip()
                 thinking = False
                 continue
-            stray = hold.find(THINK_CLOSE)
-            opened = hold.find(THINK_OPEN)
-            if stray >= 0 and (opened < 0 or opened > stray):
-                # A close with no open: the model began reasoning without the
-                # opening tag, so everything up to here was scratchpad.
-                hold = hold[stray + len(THINK_CLOSE):].lstrip()
-                out.clear()
+            close_at, open_at = buffer.find(CLOSE), buffer.find(OPEN)
+            if close_at >= 0 and (open_at < 0 or close_at < open_at):
+                # A closing tag with no opening one: everything so far was reasoning.
+                buffer = buffer[close_at + len(CLOSE):].lstrip()
+                out = ""
                 continue
-            start = opened
-            if start < 0:
-                if len(hold) > keep:
-                    out.append(hold[:-keep])
-                    hold = hold[-keep:]
+            if open_at < 0:
+                if len(buffer) > keep:
+                    out += buffer[:-keep]
+                    buffer = buffer[-keep:]
                 break
-            out.append(hold[:start])
-            hold = hold[start + len(THINK_OPEN):]
+            out += buffer[:open_at]
+            buffer = buffer[open_at + len(OPEN):]
             thinking = True
-        text = "".join(out)
-        if text:
-            yield text, usage
+        if out:
+            yield out, usage
         elif usage:
             yield None, usage
-    if hold and not thinking:
-        yield hold, None
+
+    if buffer and not thinking:
+        yield buffer, None
 
 
-def run_model(ref: str, contents: Any, system_instruction: Optional[str] = None,
-              temperature: float = 0.8,
-              json_mode: bool = False) -> Tuple[str, Dict[str, int]]:
-    """One buffered call against any provider."""
-    provider, mid = split_ref(ref)
-    if provider == "gemini":
-        types = _types()
-        client = get_client()
-        cfg: Dict[str, Any] = {
-            "temperature": temperature,
-            "system_instruction": system_instruction,
-            "automatic_function_calling":
-                types.AutomaticFunctionCallingConfig(disable=True),
-        }
-        if json_mode:
-            cfg["response_mime_type"] = "application/json"
-        resp = client.models.generate_content(
-            model=mid, contents=contents,
-            config=types.GenerateContentConfig(**cfg))
-        return response_text(resp), usage_of(resp)
-
-    client = oa_client(provider)
-    kwargs: Dict[str, Any] = {
-        "model": mid,
-        "messages": to_openai_messages(contents, system_instruction),
-        "temperature": temperature,
-    }
-    if json_mode and CATALOG.get(ref, {}).get("json", True):
-        kwargs["response_format"] = {"type": "json_object"}
-    resp = client.chat.completions.create(**kwargs)
-    choices = getattr(resp, "choices", None) or []
-    text = (getattr(choices[0].message, "content", "") or "") if choices else ""
-    return _THINK_RE.sub("", text).strip(), _oa_usage(getattr(resp, "usage", None))
-
-
-def stream_model(ref: str, contents: Any, system_instruction: Optional[str] = None,
-                 temperature: float = 0.8):
-    """Token stream from any provider, yielding (piece, usage_or_None)."""
-    provider, mid = split_ref(ref)
-    if provider == "gemini":
-        types = _types()
-        client = get_client()
-        config = types.GenerateContentConfig(
-            temperature=temperature,
-            system_instruction=system_instruction,
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-        )
-        for chunk in client.models.generate_content_stream(
-                model=mid, contents=contents, config=config):
-            usage = usage_of(chunk)
-            yield getattr(chunk, "text", None), (usage if usage["total_tokens"] else None)
-        return
-
-    client = oa_client(provider)
-    messages = to_openai_messages(contents, system_instruction)
-
-    def open_stream(with_usage: bool) -> Any:
-        kwargs: Dict[str, Any] = {"model": mid, "messages": messages,
-                                  "temperature": temperature, "stream": True}
-        if with_usage:
-            kwargs["stream_options"] = {"include_usage": True}
-        return client.chat.completions.create(**kwargs)
-
+def embed(texts: List[str]) -> List[Optional[List[float]]]:
+    """Embedding vectors for a batch of texts, or Nones if embeddings are
+    unavailable (memory then falls back to word matching)."""
+    if not texts:
+        return []
     try:
-        stream = open_stream(True)
+        resp = client("gemini").embeddings.create(model=EMBED_MODEL, input=texts,
+                                                  dimensions=EMBED_DIMS)
+        return [item.embedding for item in resp.data]
     except Exception:
-        # Not every OpenAI-compatible provider accepts stream_options.
-        stream = open_stream(False)
-
-    def raw():
-      for chunk in stream:
-        # OpenRouter reports a rate limit hit after the stream has opened as a
-        # chunk rather than an HTTP status, since the status was already sent.
-        err = getattr(chunk, "error", None)
-        if err:
-            raise RuntimeError(f"429 mid-stream: {err}")
-        choices = getattr(chunk, "choices", None) or []
-        if choices:
-            if getattr(choices[0], "finish_reason", None) == "error":
-                raise RuntimeError("429 mid-stream: upstream provider error")
-            piece = getattr(getattr(choices[0], "delta", None), "content", None)
-            if piece:
-                yield piece, None
-        used = getattr(chunk, "usage", None)
-        if used is not None:
-            usage = _oa_usage(used)
-            if usage["total_tokens"]:
-                yield None, usage
-
-    yield from strip_reasoning(raw())
+        return [None] * len(texts)
 
 
-def speed_rank(mid: str) -> int:
-    """Lower is faster. Model names are the only signal available without
-    spending daily quota on benchmarks, and Google's naming is consistent
-    enough to rank on reliably."""
-    n = mid.lower()
+# --------------------------------------------------------------------------- #
+# Model health: what is known to be broken or out of quota today
+# --------------------------------------------------------------------------- #
+
+_dead: set = set()                        # retired models (404s)
+_exhausted: Dict[str, set] = {}           # day -> models out of quota
+
+
+def mark_dead(ref: str) -> None:
+    _dead.add(ref)
+
+
+def is_dead(ref: str) -> bool:
+    return ref in _dead
+
+
+def dead_models() -> List[str]:
+    return sorted(_dead)
+
+
+def mark_exhausted(ref: str) -> None:
+    _exhausted.setdefault(dt.date.today().isoformat(), set()).add(ref)
+
+
+def is_exhausted(ref: str) -> bool:
+    return ref in _exhausted.get(dt.date.today().isoformat(), set())
+
+
+# --------------------------------------------------------------------------- #
+# Choosing models
+# --------------------------------------------------------------------------- #
+
+_gemini_models: Tuple[float, List[Dict[str, str]]] = (0.0, [])
+
+
+def list_models(force: bool = False) -> List[Dict[str, str]]:
+    """Gemini chat models available on this key, cached for ten minutes."""
+    global _gemini_models
+    fetched_at, cached = _gemini_models
+    if cached and not force and time.time() - fetched_at < 600:
+        return cached
+    skip = ("embedding", "tts", "image", "transcribe", "computer-use", "robotics", "aqa")
+    models: List[Dict[str, str]] = []
+    try:
+        for m in client("gemini").models.list():
+            name = m.id.replace("models/", "")
+            if name.startswith("gemini") and not any(word in name for word in skip) and not is_dead(name):
+                models.append({"id": name, "label": pretty_model(name)})
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not list models: {str(exc)[:200]}") from exc
+    # '-latest' aliases first, previews last.
+    models.sort(key=lambda m: (0 if m["id"].endswith("-latest") else 2 if "preview" in m["id"] else 1, m["id"]))
+    _gemini_models = (time.time(), models)
+    return models
+
+
+def speed_rank(model: str) -> int:
+    """Rough speed order for Gemini models, from their names. Lower is faster."""
+    name = model.lower()
     score = 0
-    if "lite" in n:                    score -= 30
-    if "flash" in n:                   score -= 20
-    if "pro" in n:                     score += 25
-    if n.endswith("-latest"):          score -= 6
-    if "preview" in n:                 score += 10
-    if "thinking" in n or "deep" in n: score += 60
-    if "image" in n or "tts" in n:     score += 80
+    if "lite" in name:
+        score -= 30
+    if "flash" in name:
+        score -= 20
+    if "pro" in name:
+        score += 25
+    if name.endswith("-latest"):
+        score -= 6
+    if "preview" in name:
+        score += 10
+    if "thinking" in name or "deep" in name:
+        score += 60
     return score
 
 
-def candidate_models(preferred: Optional[str] = None,
-                    expert: Optional[str] = None,
-                    need_vision: bool = False,
-                    need_json: bool = False,
-                    native_doc: bool = False) -> List[str]:
-    """Ordered failover chain across every provider whose key is present.
+def _can_serve(ref: str, need_vision: bool, need_json: bool, native_doc: bool) -> bool:
+    if is_dead(ref) or is_exhausted(ref):
+        return False
+    provider, _ = split_ref(ref)
+    if not provider_ready(provider):
+        return False
+    if native_doc and provider != "gemini":
+        return False                       # only Gemini reads raw PDF bytes
+    caps = CATALOG.get(ref)
+    if caps is None:
+        return True                        # Gemini models do vision and JSON
+    if need_vision and not caps["vision"]:
+        return False
+    if need_json and not caps["json"]:
+        return False
+    return True
 
-    The expert's own models lead, then the fastest free models that can do
-    what this turn needs, then Gemini. Anything retired or known-exhausted
-    today is dropped, so a chain never holds a model that just failed."""
 
-    def usable(ref: str) -> bool:
-        if ref in _dead_models or is_exhausted(ref):
-            return False
-        provider, _ = split_ref(ref)
-        if not provider_ready(provider):
-            return False
-        if native_doc and provider != "gemini":
-            # Only Gemini reads raw PDF/.docx bytes; the others would silently
-            # lose the attachment.
-            return False
-        caps = CATALOG.get(ref)
-        if caps is None:
-            return True          # Gemini: vision and JSON on every chat model
-        if need_vision and not caps["vision"]:
-            return False
-        if need_json and not caps["json"]:
-            return False
-        return True
+def candidate_models(preferred: Optional[str] = None, expert: Optional[str] = None,
+                     need_vision: bool = False, need_json: bool = False,
+                     native_doc: bool = False) -> List[str]:
+    """The failover chain for a turn, best first, at most six models.
 
+    Order: the requested model, the expert's own fast models, every fast
+    catalogue model, then Gemini (fastest first), then the slow tier."""
     chain: List[str] = []
 
     def add(ref: Optional[str]) -> None:
-        if ref and ref not in chain and usable(ref):
+        if ref and ref not in chain and _can_serve(ref, need_vision, need_json, native_doc):
             chain.append(ref)
 
+    fast = [r for r in sorted(CATALOG, key=lambda r: CATALOG[r]["rank"]) if CATALOG[r]["rank"] < GEMINI_RANK]
+    slow = [r for r in sorted(CATALOG, key=lambda r: CATALOG[r]["rank"]) if CATALOG[r]["rank"] >= GEMINI_RANK]
+    expert_models = EXPERT_MODELS.get(expert or "", [])
+
     add(preferred)
-    # An expert's own models lead, but only the fast ones. A deep-tier model
-    # listed for an expert still belongs behind Gemini — on a camera turn the
-    # 4.4s model would otherwise beat the 2.1s one to the front of the chain.
-    expert_refs = EXPERT_MODELS.get(expert or "", [])
-    for ref in expert_refs:
-        if CATALOG.get(ref, {}).get("rank", 0) < GEMINI_RANK:
+    for ref in expert_models:
+        if ref in fast:
             add(ref)
-    ordered = sorted(CATALOG, key=lambda r: (CATALOG[r]["rank"], r))
-    for ref in ordered:
-        if CATALOG[ref]["rank"] < GEMINI_RANK:
-            add(ref)
+    for ref in fast:
+        add(ref)
     try:
-        gemini = [m["id"] for m in list_models()]
+        gemini = sorted((m["id"] for m in list_models()), key=lambda m: (speed_rank(m), m))
     except Exception:
         gemini = []
-    for ref in sorted(gemini, key=lambda m: (speed_rank(m), m)):
+    for ref in gemini:
         add(ref)
-    for ref in expert_refs:
+    for ref in expert_models + slow:
         add(ref)
-    for ref in ordered:
-        if CATALOG[ref]["rank"] >= GEMINI_RANK:
-            add(ref)
 
-    if not chain:
-        chain = [preferred or DEFAULT_MODEL]
-    return chain[:6]
+    return chain[:6] or [preferred or DEFAULT_MODEL]
 
 
 def fastest_model() -> str:
-    chain = candidate_models()
-    return chain[0] if chain else DEFAULT_MODEL
-
-
-# Anything transient or capacity-related. These should never surface to the
-# user as an error when another model could answer instead.
-RETRYABLE = ("429", "500", "502", "503", "504", "resource_exhausted",
-             "unavailable", "internal", "deadline", "overloaded",
-             "not_found", "404", "no longer available",
-             # OpenAI-compatible providers phrase the same conditions in prose,
-             # and the SDK raises on an error chunk before our own handler can
-             # tag it — without these a 429 surfaces instead of failing over.
-             "rate limit", "rate_limit", "quota", "capacity", "timed out",
-             "timeout", "connection error", "temporarily", "try again",
-             "overload", "too many requests", "service unavailable")
-
-
-def is_retryable(exc: Exception) -> bool:
-    raw = str(exc).lower()
-    return any(tok in raw for tok in RETRYABLE)
-
-
-def generate_json(prompt: str, system_instruction: str,
-                  temperature: float = 0.15) -> Optional[str]:
-    """Reflection and memory mining both need strict JSON, and both run off the
-    critical path — so they get the JSON-capable chain rather than the fast one."""
-    for candidate in candidate_models(need_json=True):
-        try:
-            text, _ = run_model(candidate, prompt,
-                                system_instruction=system_instruction,
-                                temperature=temperature, json_mode=True)
-            if text:
-                return text
-        except Exception as exc:
-            friendly_error(exc, candidate)
-            if not is_retryable(exc):
-                break
-    return None
+    return candidate_models()[0]
 
 
 def resolve_model(requested: Optional[str], expert: Optional[str] = None) -> str:
+    """The model to use this turn: what the client asked for if it is valid
+    and its provider is configured, otherwise the expert's best model."""
     name = (requested or "").strip().replace("models/", "")
     if not name:
-        # No explicit choice means "use whatever suits this expert best". A
-        # global fastest-model default would silently override every expert's
-        # own model, which is the whole point of having them.
         try:
-            chain = candidate_models(expert=expert)
-            return chain[0] if chain else DEFAULT_MODEL
+            return candidate_models(expert=expert)[0]
         except Exception:
             return DEFAULT_MODEL
-    # Provider refs carry a slash and a colon ('groq:openai/gpt-oss-120b',
-    # 'openrouter:google/gemma-4-26b-a4b-it:free'); bare ids are Gemini.
     if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", name):
         raise HTTPException(status_code=400, detail="Invalid model identifier.")
-    provider, _ = split_ref(name)
-    if not provider_ready(provider):
-        # The client asked for a provider whose key is absent: fall back to
-        # whatever is actually configured rather than failing the turn.
-        try:
-            return fastest_model()
-        except Exception:
-            return DEFAULT_MODEL
+    if not provider_ready(split_ref(name)[0]):
+        return fastest_model()
     return name
 
 
-def friendly_error(exc: Exception, model: str) -> str:
+# --------------------------------------------------------------------------- #
+# Failover
+# --------------------------------------------------------------------------- #
+
+# Words in an error that mean "another model could answer this instead".
+RETRYABLE = ("429", "500", "502", "503", "504", "404", "resource_exhausted", "unavailable",
+             "internal", "deadline", "overloaded", "not_found", "no longer available",
+             "rate limit", "rate_limit", "quota", "capacity", "timed out", "timeout",
+             "connection error", "temporarily", "try again", "too many requests")
+
+
+def is_retryable(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return any(word in text for word in RETRYABLE)
+
+
+def friendly_error(exc: Exception, ref: str) -> str:
+    """A short explanation for the person, and a note-to-self about the model
+    (so a 404 or a quota error is not tried again today)."""
     raw = str(exc)
-    if "ACCESS_TOKEN_TYPE_UNSUPPORTED" in raw:
-        return (
-            "Google rejected this credential's type. Check GEMINI_API_KEY in .env — "
-            "and if an old key is exported in your shell it no longer wins, but "
-            "clear it anyway with: unset GEMINI_API_KEY."
-        )
-    if "401" in raw or "UNAUTHENTICATED" in raw:
-        return (
-            "Google rejected the credential (401). Check GEMINI_API_KEY in .env, "
-            "and run 'unset GEMINI_API_KEY' if an old key is exported in your shell."
-        )
+    if "401" in raw or "UNAUTHENTICATED" in raw or "ACCESS_TOKEN_TYPE_UNSUPPORTED" in raw:
+        return "The API key was rejected (401). Check the keys in .env."
     if "403" in raw or "PERMISSION_DENIED" in raw:
-        return (
-            "The key is valid but not permitted to call this model (403). Enable "
-            "the Generative Language API for its project, or pick another model."
-        )
-    if "PerDay" in raw or "GenerateRequestsPerDay" in raw:
-        mark_exhausted(model)
-        return (
-            f"Daily free-tier quota for '{model}' is used up ({DAILY_QUOTA}/day). "
-            "Pick a different model from the selector — the quota is per model."
-        )
-    if "RESOURCE_EXHAUSTED" in raw or "429" in raw:
-        mark_exhausted(model)
-        return "Rate limit reached (429). Wait a moment, or switch model."
-    if "no longer available" in raw or "NOT_FOUND" in raw or "404" in raw:
-        _dead_models.add(model)
-        _model_cache_invalidate()
-        detail = (
-            raw.split("'message': '", 1)[-1].split("'", 1)[0]
-            if "'message': '" in raw else raw[:180]
-        )
-        return f"Model '{model}' is unavailable: {detail} Pick another from the selector."
-    if "UNAVAILABLE" in raw or "503" in raw:
-        return "The model is temporarily overloaded (503). Try again in a moment."
-    return f"Gemini call failed: {raw[:300]}"
+        return "The key is not allowed to use this model (403). Pick another model."
+    if "429" in raw or "RESOURCE_EXHAUSTED" in raw or "PerDay" in raw:
+        mark_exhausted(ref)
+        return "This model has hit its free-tier limit. Another one will answer."
+    if "404" in raw or "NOT_FOUND" in raw or "no longer available" in raw:
+        mark_dead(ref)
+        return f"Model '{ref}' is no longer available. Pick another."
+    if "503" in raw or "UNAVAILABLE" in raw:
+        return "The model is overloaded right now (503). Try again in a moment."
+    return f"The model call failed: {raw[:300]}"
 
 
-def response_text(response: Any) -> str:
-    text = getattr(response, "text", None)
-    if text:
-        return text.strip()
-    try:
-        parts = response.candidates[0].content.parts
-        joined = "".join(getattr(p, "text", "") or "" for p in parts).strip()
-    except Exception:
-        joined = ""
-    return joined or "I could not generate a response for that."
+def generate(messages: Any, model: str, system: Optional[str] = None,
+             temperature: float = 0.8, expert: Optional[str] = None,
+             need_vision: bool = False, native_doc: bool = False) -> Dict[str, Any]:
+    """Ask the chain, starting with `model`, until one answers.
 
-
-def usage_of(response: Any) -> Dict[str, int]:
-    meta = getattr(response, "usage_metadata", None)
-    if meta is None:
-        return {"prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-    prompt = getattr(meta, "prompt_token_count", 0) or 0
-    output = getattr(meta, "candidates_token_count", 0) or 0
-    total = getattr(meta, "total_token_count", 0) or (prompt + output)
-    return {
-        "prompt_tokens": int(prompt),
-        "output_tokens": int(output),
-        "total_tokens": int(total),
-    }
-
-
-def generate(
-    contents: Any,
-    model: str,
-    system_instruction: Optional[str] = None,
-    temperature: float = 0.8,
-    expert: Optional[str] = None,
-    need_vision: bool = False,
-    native_doc: bool = False,
-) -> Dict[str, Any]:
+    Returns {"text", "model_used", "latency_ms", "prompt_tokens",
+    "output_tokens", "total_tokens"}. Raises HTTP 502 if nobody can."""
     started = time.perf_counter()
-    chain = candidate_models(model, expert=expert, need_vision=need_vision,
-                             native_doc=native_doc)
-    text = None
-    usage = {"prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-    used_model = chain[0]
-    last_detail = None
-
-    # Walk the chain on anything transient — quota, capacity, a retired id.
-    # The user should never be shown an error we could have routed around.
-    for candidate in chain:
+    last_error = None
+    for ref in candidate_models(model, expert=expert, need_vision=need_vision, native_doc=native_doc):
         try:
-            text, usage = run_model(candidate, contents,
-                                    system_instruction=system_instruction,
-                                    temperature=temperature)
-            used_model = candidate
-            break
-        except Exception as exc:  # pragma: no cover - network / quota dependent
-            last_detail = friendly_error(exc, candidate)   # also flags exhaustion
+            text, usage = run_model(ref, messages, system=system, temperature=temperature)
+        except Exception as exc:
+            last_error = friendly_error(exc, ref)
             if not is_retryable(exc):
-                raise HTTPException(status_code=502, detail=last_detail) from exc
+                raise HTTPException(status_code=502, detail=last_error) from exc
+            continue
+        return {"text": text or "I could not generate a response for that.",
+                "model_used": ref,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                **usage}
+    raise HTTPException(status_code=502,
+                        detail=last_error or "Every model is busy right now — try again in a moment.")
 
-    if text is None:
-        raise HTTPException(
-            status_code=502,
-            detail=last_detail or "Every model is busy right now — try again in a moment.",
-        )
 
-    out: Dict[str, Any] = {
-        "text": text,
-        "latency_ms": int((time.perf_counter() - started) * 1000),
-        "model_used": used_model,
-    }
-    out.update(usage)
-    return out
+def generate_json(prompt: str, system: str, temperature: float = 0.15) -> Optional[str]:
+    """A JSON answer for background work (memory mining, reflection).
+    Returns None rather than raising, because nothing is waiting on it."""
+    for ref in candidate_models(need_json=True):
+        try:
+            text, _ = run_model(ref, prompt, system=system, temperature=temperature, json_mode=True)
+            if text:
+                return text
+        except Exception as exc:
+            friendly_error(exc, ref)
+            if not is_retryable(exc):
+                return None
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Daily quota (requests per model per day, counted locally)
+# --------------------------------------------------------------------------- #
+
+def _quota_row(ref: str, day: str) -> Any:
+    return _conn.execute("SELECT requests, tokens FROM quota_usage WHERE model = ? AND day = ?",
+                         (ref, day)).fetchone()
+
+
+def _quota_payload(ref: str, row: Any) -> Dict[str, Any]:
+    used = int(row["requests"]) if row else 0
+    limit = PROVIDER_QUOTA.get(split_ref(ref)[0], DAILY_QUOTA)
+    return {"model": ref, "requests_used": used, "requests_limit": limit,
+            "requests_remaining": 0 if is_exhausted(ref) else max(0, limit - used),
+            "exhausted": is_exhausted(ref),
+            "tokens_today": int(row["tokens"]) if row else 0}
+
+
+def bump_quota(ref: str, tokens: int) -> Dict[str, Any]:
+    """Count one request against today's quota and return the new totals."""
+    day = dt.date.today().isoformat()
+    with _db_lock:
+        _conn.execute(
+            "INSERT INTO quota_usage (model, day, requests, tokens) VALUES (?, ?, 1, ?) "
+            "ON CONFLICT(model, day) DO UPDATE SET requests = requests + 1, "
+            "tokens = tokens + excluded.tokens", (ref, day, tokens))
+        _conn.commit()
+        row = _quota_row(ref, day)
+    return _quota_payload(ref, row)
+
+
+def quota_snapshot(ref: str) -> Dict[str, Any]:
+    with _db_lock:
+        row = _quota_row(ref, dt.date.today().isoformat())
+    return _quota_payload(ref, row)

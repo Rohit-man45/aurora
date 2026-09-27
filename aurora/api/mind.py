@@ -15,7 +15,8 @@ from aurora.learning import (
     insert_rule,
     record_signal,
 )
-from aurora.memory import _embed_model, consolidate_expert, remember
+from aurora.llm import EMBED_MODEL
+from aurora.memory import consolidate_expert, remember
 from aurora.router import expert_or_default
 from aurora.schemas import FeedbackRequest, FeedbackResponse, RuleModel
 
@@ -106,7 +107,7 @@ def memory_list(expert: Optional[str] = None) -> Dict[str, Any]:
         ).fetchall()
     return {
         "expert": eid,
-        "embedding_model": _embed_model,
+        "embedding_model": EMBED_MODEL,
         "memories": [
             {**dict(r), "confidence": round(float(r["confidence"] or 0), 3),
              "active": r["superseded_by"] is None}

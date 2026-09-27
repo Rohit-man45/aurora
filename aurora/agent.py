@@ -40,7 +40,8 @@ from aurora.db import ensure_session, fetch_history, log_turn
 from aurora.experts import EXPERTS
 from aurora.learning import (detect_signal, fetch_rules, mark_used,
                              record_signal, reinforce)
-from aurora.llm import (_types, bump_quota, candidate_models, friendly_error,
+from aurora import llm
+from aurora.llm import (bump_quota, candidate_models, friendly_error,
                         generate, is_retryable, pretty_model, quota_snapshot,
                         resolve_model, stream_model)
 from aurora.memory import extract_memories, maybe_consolidate, recall, touch_memories
@@ -463,15 +464,12 @@ def compose(turn: Turn, plan: Plan, ctx: Context, trace: Trace) -> Tuple[str, Li
         expert=plan.expert, memories=ctx.memories, sources=ctx.sources,
         withdrawn=ctx.withdrawn, observations=ctx.observations)
 
-    types = _types()
-    contents: List[Any] = []
+    messages: List[Dict[str, Any]] = []
     for row in fetch_history(turn.session_id, HISTORY_WINDOW):
-        body_text = (row["content"] or "").strip()
-        if body_text:
-            contents.append(types.Content(
-                role="user" if row["role"] == "user" else "model",
-                parts=[types.Part.from_text(text=body_text)]))
-    history = len(contents)
+        text = (row["content"] or "").strip()
+        if text:
+            messages.append(llm.user(text) if row["role"] == "user" else llm.assistant(text))
+    history = len(messages)
 
     prompt = turn.text
     doc = turn.document
@@ -483,18 +481,14 @@ def compose(turn: Turn, plan: Plan, ctx: Context, trace: Trace) -> Tuple[str, Li
         prompt = ("Describe only what is visible in this camera snapshot."
                   if turn.has_image else f"Summarise the attached file {turn.doc_name}.")
 
-    parts: List[Any] = [types.Part.from_text(text=prompt)]
-    if turn.has_image:
-        parts.append(types.Part.from_bytes(
-            data=decode_image(str(turn.image_b64)), mime_type="image/jpeg"))
-    if doc is not None and doc["inline"] is not None:
-        parts.append(types.Part.from_bytes(data=doc["inline"], mime_type=doc["mime"]))
-    contents.append(types.Content(role="user", parts=parts))
+    image = decode_image(str(turn.image_b64)) if turn.has_image else None
+    attachment = (doc["inline"], doc["mime"]) if doc is not None and doc["inline"] is not None else None
+    messages.append(llm.user(prompt, image=image, attachment=attachment))
 
     temperature = 0.35 if turn.grounded else 0.8
     trace.step("compose", history_turns=history, system_chars=len(system_instruction),
-               temperature=temperature, parts=len(parts))
-    return system_instruction, contents, temperature
+               temperature=temperature, parts=1 + (image is not None) + (attachment is not None))
+    return system_instruction, messages, temperature
 
 
 # --------------------------------------------------------------------------- #
@@ -590,7 +584,7 @@ def respond(turn: Turn) -> Dict[str, Any]:
     ctx = retrieve(turn, plan, trace, with_references=False)
     system_instruction, contents, temperature = compose(turn, plan, ctx, trace)
 
-    result = generate(contents, plan.model, system_instruction=system_instruction,
+    result = generate(contents, plan.model, system=system_instruction,
                       temperature=temperature, expert=plan.expert,
                       need_vision=turn.has_image,
                       native_doc=bool(turn.document and turn.document["inline"]))
@@ -733,7 +727,7 @@ def stream(turn: Turn) -> Iterator[Tuple[str, Dict[str, Any]]]:
         attempts.append(candidate)
         try:
             for piece, u in stream_model(candidate, contents,
-                                         system_instruction=system_instruction,
+                                         system=system_instruction,
                                          temperature=temperature):
                 if piece:
                     produced = True
