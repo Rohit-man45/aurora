@@ -391,7 +391,7 @@ never text the agent read on a page.
 
 Two different questions, kept apart on purpose.
 
-**Tests** ask *does the machinery work* — 195 of them, no network, ~2s:
+**Tests** ask *does the machinery work* — 199 of them, no network, ~2s:
 
 ```bash
 .venv/bin/python -m pytest -q

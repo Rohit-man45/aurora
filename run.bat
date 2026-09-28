@@ -22,8 +22,9 @@ if exist ".env" (
   )
 )
 
-if "%GEMINI_API_KEY%"=="" (
-  echo !! GEMINI_API_KEY is not set. Copy .env.example to .env and add your key.
+REM One free key from any provider is enough.
+if "%GEMINI_API_KEY%%GROQ_API_KEY%%OPENROUTER_API_KEY%"=="" (
+  echo !! No API key set. Copy .env.example to .env and add a free key from Gemini, Groq or OpenRouter.
   pause
   exit /b 1
 )

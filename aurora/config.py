@@ -18,6 +18,9 @@ DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
 # test run can never touch the real database.
 DB_PATH = (os.getenv("AURORA_TEST_DB", "").strip()
            or os.getenv("AGENT_DB_PATH", "agent_memory.db"))
+# Optional. Set it when Aurora runs somewhere other people can reach, and
+# every /api/ route needs the key (see aurora/access.py).
+ACCESS_KEY = os.getenv("AURORA_ACCESS_KEY", "").strip()
 # static/ sits beside the package, not inside it.
 STATIC_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")

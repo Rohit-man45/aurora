@@ -52,21 +52,13 @@ window.addEventListener("beforeunload", () => { Camera.close(); Audio.stopMic();
   }, 600);
 })();
 
+// ── Wire the page ────────────────────────────────────────────────────────
 applyPrefs();
 Studio.wire();
 $("dockClose").addEventListener("click", Dock.dismiss);
 wireLibrary();
 wireHistorySearch();
 wireNote();
-loadLibrary();
-// Due reminders are raised on open, then every ten minutes while the app is
-// left running.
-loadReminders(true);
-setInterval(() => loadReminders(true), 600000);
-// Check-ins are written on the server's clock; the page looks every minute.
-loadGoals(true);
-setInterval(() => loadGoals(true), 60000);
-loadStanding();
 paintSpeaker();
 paintGreeting();
 updateSend();
@@ -74,8 +66,43 @@ setStatus("IDLE");
 Viz.start();
 // The wave fills the space beside the sidebar, so it redraws when that changes.
 new ResizeObserver(() => Viz.resize()).observe($("viz"));
-loadExperts();
-loadModels();
-loadHealth();
-loadRules();
-loadSessions();
+
+// ── Load what the page shows, unless Aurora needs its access key first ───
+function loadEverything() {
+  loadExperts();
+  loadModels();
+  loadHealth();
+  loadRules();
+  loadSessions();
+  loadLibrary();
+  loadStanding();
+  // Due reminders are raised on open, then every ten minutes.
+  loadReminders(true);
+  setInterval(() => loadReminders(true), 600000);
+  // Check-ins are written on the server's clock; the page looks every minute.
+  loadGoals(true);
+  setInterval(() => loadGoals(true), 60000);
+}
+
+function showLock() {
+  $("lock").hidden = false;
+  $("lockKey").focus();
+  $("lockForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const res = await fetch(API + "/api/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: $("lockKey").value }),
+    }).catch(() => null);
+    if (res && res.ok) { location.reload(); return; }
+    $("lockError").hidden = false;
+    $("lockError").textContent = res ? "That key is not right." : "Aurora can't be reached right now.";
+    $("lockKey").select();
+  });
+}
+
+(async function start() {
+  let health = {};
+  try { health = await (await fetch(API + "/api/health")).json(); } catch (_) { /* offline */ }
+  if (health.locked) showLock();
+  else loadEverything();
+})();

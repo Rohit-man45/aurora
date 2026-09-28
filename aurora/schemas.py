@@ -30,6 +30,10 @@ class ChatUpload(ChatRequest):
     file: UploadFile
 
 
+class LoginRequest(BaseModel):
+    key: str
+
+
 class TTSRequest(BaseModel):
     text: str
     voice: Optional[str] = None

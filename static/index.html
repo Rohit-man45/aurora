@@ -406,6 +406,18 @@
 
   <div id="toast" role="status" aria-live="polite"></div>
 
+  <!-- Shown only when Aurora runs with an access key and this browser has not signed in. -->
+  <div id="lock" hidden>
+    <form id="lockForm" class="lock-card">
+      <img src="/icon.svg" alt="" width="44" height="44">
+      <h1>Aurora is private</h1>
+      <p>Enter the access key to continue.</p>
+      <input id="lockKey" type="password" autocomplete="current-password" placeholder="Access key" aria-label="Access key" required>
+      <button type="submit" class="lock-go press">Continue</button>
+      <p id="lockError" class="lock-error" hidden></p>
+    </form>
+  </div>
+
 <!-- Plain scripts, in order: each file uses what the ones before it define. -->
 <script src="/js/core.js"></script>
 <script src="/js/visualizer.js"></script>

@@ -190,6 +190,7 @@ symptom) that six months of reading the code had not surfaced.
 ```
 aurora/
   config.py       settings, quotas
+  access.py       the optional access key for a public deployment
   scheduler.py    Aurora's own clock: runs due goals once a minute, inside the server
   critic.py       the self-check on grounded replies
   db/             all the SQL: one small file per table (sessions, rules,
@@ -219,7 +220,7 @@ static/
                   core · visualizer · audio · telemetry · chat · settings ·
                   sidebar · speech · viewer · space · studio · voice · camera ·
                   controls · main
-tests/            195 tests, no network, ~2s
+tests/            199 tests, no network, ~2s
 evals/            83 scored decisions: routing, dispatch, grounding, time, schedules, tools
 ```
 
@@ -234,7 +235,7 @@ cycles, which is what makes it possible to read any one file on its own.
 ```bash
 ./run.sh                             # macOS / Linux
 run.bat                              # Windows
-.venv/bin/python -m pytest -q        # 195 tests, offline, ~2s
+.venv/bin/python -m pytest -q        # 199 tests, offline, ~2s
 .venv/bin/python -m evals.run        # the scorecard, offline
 .venv/bin/python -m evals.run --live # …including the planner's tool choices
 ```
@@ -287,6 +288,20 @@ agent_memory.db      one SQLite file
 A conversation turn is the same shape with the agent in the middle:
 `api/chat.py` builds a `Turn` from the `ChatRequest` and calls
 `agent.respond(turn)` or `agent.stream(turn)`.
+
+## Running it somewhere else
+
+```bash
+docker build -t aurora .
+docker run -p 8000:8000 --env-file .env -v aurora-data:/data aurora
+```
+
+The database lives on the `aurora-data` volume, so it survives a new image.
+Before putting Aurora on a public address, set `AURORA_ACCESS_KEY` in `.env`:
+the page then asks for the key once, and every `/api/` route is closed
+without it (`aurora/access.py`), so nobody else can spend your API quota
+or read your conversations. Every response also carries `nosniff`,
+`SAMEORIGIN` framing and a strict referrer policy.
 
 ## Using it
 

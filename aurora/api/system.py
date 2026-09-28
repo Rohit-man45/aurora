@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any, Dict, List
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request, Response
 
-from aurora import db
+from aurora import access, db
 from aurora.config import (
     DEFAULT_MODEL,
     EDGE_PITCH,
@@ -32,6 +33,7 @@ from aurora.llm import (
     split_ref,
 )
 from aurora.planner import MAX_STEPS, planner_models
+from aurora.schemas import LoginRequest
 from aurora.skills import catalog
 from aurora.tools import TOOLS
 from aurora.voice import tts_engine
@@ -47,11 +49,28 @@ def safe_fastest() -> str:
         return DEFAULT_MODEL
 
 
+@router.post("/api/login")
+def login(req: LoginRequest, request: Request, response: Response) -> Dict[str, Any]:
+    """Swap the access key for a cookie. Only needed when AURORA_ACCESS_KEY is set."""
+    if not access.required():
+        return {"ok": True}
+    if not access.key_matches(req.key):
+        time.sleep(0.6)                  # makes guessing slow
+        raise HTTPException(status_code=401, detail="That key is not right.")
+    response.set_cookie(access.COOKIE, access.token(), max_age=access.COOKIE_DAYS * 86400,
+                        httponly=True, samesite="lax", secure=request.url.scheme == "https")
+    return {"ok": True}
+
+
 @router.get("/api/health")
-def health() -> Dict[str, Any]:
+def health(request: Request) -> Dict[str, Any]:
+    """Public, so the page can tell whether it needs the access key first."""
+    if not access.signed_in(request):
+        return {"status": "ok", "locked": True}
     engine = tts_engine()
     return {
         "status": "ok",
+        "locked": False,
         "model": DEFAULT_MODEL,
         "model_label": pretty_model(DEFAULT_MODEL),
         "fastest": safe_fastest() if provider_ready("gemini") else DEFAULT_MODEL,

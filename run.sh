@@ -23,9 +23,10 @@ if [ -f ".env" ]; then
   source .env; set +a
 fi
 
-if [ -z "${GEMINI_API_KEY:-}" ]; then
-  echo "!! GEMINI_API_KEY is not set. Copy .env.example to .env and add your key," >&2
-  echo "   or run: export GEMINI_API_KEY=..." >&2
+# One free key from any provider is enough.
+if [ -z "${GEMINI_API_KEY:-}${GROQ_API_KEY:-}${OPENROUTER_API_KEY:-}" ]; then
+  echo "!! No API key set. Copy .env.example to .env and add a free key from" >&2
+  echo "   Gemini, Groq or OpenRouter (any one is enough)." >&2
   exit 1
 fi
 
