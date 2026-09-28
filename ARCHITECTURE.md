@@ -9,7 +9,7 @@ one thing, start with [the loop](#the-loop).
 ## The shape of it
 
 ```
-                         browser (one page, no build step)
+                   browser (plain HTML/CSS/JS, one script per feature)
                                       │  fetch / SSE / <audio>
  ┌────────────────────────────────────┼────────────────────────────────────┐
  │  FastAPI                           ▼                                     │
@@ -327,6 +327,18 @@ voice reading asterisks aloud to somebody.
 
 ---
 
+### `static/` — the page
+
+Plain HTML, CSS and JavaScript: no framework, and nothing to build to run it.
+`index.html` is the markup; `app.css` the design (themes are CSS variables,
+so light and dark are one set of rules); `tailwind.css` the utility classes,
+compiled once so nothing is fetched from a CDN. `js/` has one script per
+feature, loaded in order, each using what the ones before it define:
+`chat.js` sends a turn and reads the streamed reply, `controls.js` wires the
+composer and the "+" menu, `sidebar.js` the chat list, `space.js` the
+Reminders & memory sheet, `speech.js` and `voice.js` listening and speaking,
+and `main.js` starts it all.
+
 ### `api/` and `schemas.py` — plain FastAPI
 
 One small router per feature (`chat`, `speech`, `vision`, `player`, `files`,
@@ -379,7 +391,7 @@ never text the agent read on a page.
 
 Two different questions, kept apart on purpose.
 
-**Tests** ask *does the machinery work* — 193 of them, no network, ~2s:
+**Tests** ask *does the machinery work* — 195 of them, no network, ~2s:
 
 ```bash
 .venv/bin/python -m pytest -q

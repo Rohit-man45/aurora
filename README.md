@@ -7,7 +7,8 @@ matters about you across sessions, grounds answers in your own documents or
 the live web, and answers a good number of turns without calling a language
 model at all.
 
-FastAPI + SQLite on the server, one self-contained page in the browser.
+FastAPI + SQLite on the server; a plain HTML, CSS and JavaScript page in the
+browser, with no framework and no build step to run it.
 No accounts, no cloud database, no OS permissions.
 
 ```bash
@@ -210,7 +211,15 @@ aurora/
                   files · library · reminders · goals · standing · sessions ·
                   memory · learning · system
   app.py          create_app()
-tests/            193 tests, no network, ~2s
+static/
+  index.html      the page: sidebar, top bar, conversation, composer
+  app.css         the design: themes, the frame, the viewer, the studio
+  tailwind.css    utility classes, compiled once (nothing is fetched from a CDN)
+  js/             one plain script per feature, loaded in order:
+                  core · visualizer · audio · telemetry · chat · settings ·
+                  sidebar · speech · viewer · space · studio · voice · camera ·
+                  controls · main
+tests/            195 tests, no network, ~2s
 evals/            83 scored decisions: routing, dispatch, grounding, time, schedules, tools
 ```
 
@@ -225,7 +234,7 @@ cycles, which is what makes it possible to read any one file on its own.
 ```bash
 ./run.sh                             # macOS / Linux
 run.bat                              # Windows
-.venv/bin/python -m pytest -q        # 193 tests, offline, ~2s
+.venv/bin/python -m pytest -q        # 195 tests, offline, ~2s
 .venv/bin/python -m evals.run        # the scorecard, offline
 .venv/bin/python -m evals.run --live # …including the planner's tool choices
 ```
@@ -278,6 +287,20 @@ agent_memory.db      one SQLite file
 A conversation turn is the same shape with the agent in the middle:
 `api/chat.py` builds a `Turn` from the `ChatRequest` and calls
 `agent.respond(turn)` or `agent.stream(turn)`.
+
+## Using it
+
+The page works like other chat apps. Type in the box, or tap the microphone
+and talk; Aurora answers out loud (the status above the box, or Esc, stops
+her). The **+** button uploads a file, takes a photo, opens the image studio,
+or saves a document to your library. Your chats are in the sidebar, grouped
+by day; **Reminders & memory** holds reminders, follow-ups, your library,
+standing advice, and what Aurora remembers and has learned. Settings has a
+**Show technical details** switch that puts tokens, latency and requests
+left on screen, which is handy for a demo.
+
+Shortcuts: ⌘/Ctrl + Shift + O for a new chat, / to jump to the message box,
+Enter to send, Shift + Enter for a new line.
 
 ## Things worth knowing before you read the code
 

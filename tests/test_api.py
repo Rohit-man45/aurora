@@ -108,3 +108,15 @@ def test_missing_fields_are_422_and_empty_ones_400(client):
     assert client.post("/api/memory", json={"text": "  "}).status_code == 400
     assert client.post("/api/summary", json={"session_id": " "}).status_code == 400
     assert client.post("/api/media/gif", json={"frames": ["a"]}).status_code == 400
+
+
+def test_every_file_the_page_loads_is_served(client):
+    """The page is plain HTML with its scripts and styles beside it; a
+    renamed or deleted file would otherwise only show up in a browser."""
+    import re
+    page = client.get("/").text
+    assets = re.findall(r'<script src="([^"]+)"', page) + re.findall(r'<link rel="stylesheet" href="([^"]+)"', page)
+    assert "/js/main.js" in assets and "/tailwind.css" in assets
+    for path in assets:
+        assert client.get(path).status_code == 200, path
+    assert "cdn.tailwindcss.com" not in page          # nothing is fetched from elsewhere at load
