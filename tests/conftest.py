@@ -15,6 +15,10 @@ os.environ["AURORA_TEST_DB"] = os.path.join(tempfile.mkdtemp(prefix="aurora-test
 # instead (tests/test_planner.py), so it is off by default and the suite
 # stays offline and fast.
 os.environ["AURORA_PLANNER"] = "0"
+# The self-check asks a model, and the scheduler would run goals on its own
+# clock; tests that are about them switch them on and script the model.
+os.environ["AURORA_CHECK"] = "0"
+os.environ["AURORA_SCHEDULER"] = "0"
 
 import pytest                                    # noqa: E402
 from fastapi.testclient import TestClient        # noqa: E402

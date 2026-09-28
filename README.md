@@ -29,10 +29,12 @@ cp .env.example .env          # add one free API key
 | **Vision** | Describe, read, detect, and locate — the last with a grid → refine → verify pass, because a single "where is it?" prompt answers confidently and wrongly. |
 | **Browser-native actions** | "Play X", "open Y", "add this to my calendar" become things the page shows itself. Nothing touches the operating system, so it behaves identically on macOS, Windows, Android and iOS. |
 | **Voice both ways** | Web Speech in, neural TTS out, streamed so the first sentence is spoken while the rest is still being written. |
-| **Tool use, decided by the model** | Fourteen tools as JSON schemas; the model picks them, reads the results and decides again, up to four steps. "Play X and remind me to stretch" is two tools in an order nobody hard-coded. |
+| **Follows up by itself** | "Check in with me every Sunday about my sleep" becomes a goal. A scheduler inside the server runs it when the time comes — through the same agent loop, with tools and memory — and the check-in is waiting in the page, picking up what you said last time. |
+| **Checks its own answers** | A reply built on sources or tool results is checked against them before it counts as done. A number that is not in your report, or "here is your meme" when none was made, is corrected out loud. |
+| **Tool use, decided by the model** | Fifteen tools as JSON schemas; the model picks them, reads the results and decides again, up to four steps. "Play X and remind me to stretch" is two tools in an order nobody hard-coded. |
 | **Makes things, not just answers** | Ask for a PDF, a Word file, a meme, a square crop for a profile picture — Quill and Iris make it, and the reply carries a download card. Nothing leaves the machine. |
 | **Agents that consult each other** | Each specialist carries its own tools and its own model chain, and can put a question to another mid-turn: ask Vita about a fever *and* protein, and Forge answers the protein half. |
-| **Scored, not asserted** | `evals/` prints an accuracy per decision — routing, dispatch, grounding, time, tool choice. Currently 72/72. |
+| **Scored, not asserted** | `evals/` prints an accuracy per decision — routing, dispatch, grounding, time, schedules, tool choice. 83 cases. |
 
 ---
 
@@ -57,13 +59,18 @@ input → │ perceive  │  text, a camera frame, a document → Turn
         ├───────────┤
         │   act     │  stream tokens, falling through a model chain on failure
         ├───────────┤
+        │  check    │  a grounded reply is checked against its evidence
+        ├───────────┤
         │  learn    │  log the turn, mine memories, record what was committed to
         └───────────┘
 ```
 
+The same loop also runs with nobody talking: `check_in()` is started by
+[`aurora/scheduler.py`](aurora/scheduler.py) when a goal's time comes.
+
 ### The planner ([`aurora/planner.py`](aurora/planner.py))
 
-Fourteen tools are described to the model as JSON schemas
+Fifteen tools are described to the model as JSON schemas
 ([`aurora/tools.py`](aurora/tools.py)); it chooses which to call, sees the
 results, and decides again — up to four steps or twelve seconds.
 
@@ -182,6 +189,8 @@ symptom) that six months of reading the code had not surfaced.
 ```
 aurora/
   config.py       settings, quotas
+  scheduler.py    Aurora's own clock: runs due goals once a minute, inside the server
+  critic.py       the self-check on grounded replies
   db/             all the SQL: one small file per table (sessions, rules,
                   memories, documents, reminders, standing, quota)
   llm.py          one OpenAI client for Gemini, Groq and OpenRouter, with failover
@@ -191,18 +200,18 @@ aurora/
   learning.py     corrections → rules
   prompt.py       how the system instruction is assembled
   agent.py        the loop
-  tools.py        the 14 tools the model can call, and which agent carries which
+  tools.py        the 15 tools the model can call, and which agent carries which
   planner.py      the tool-calling loop: decide → call → observe → decide
   skills/         authoring (PDF/Word) · imaging (memes, crops, GIFs)
-                  reminders · viewer · library · web · references
+                  reminders · goals · viewer · library · web · references
                   vision · documents · standing advice · handover
   schemas.py      a Pydantic model for every request body
   api/            one small router per feature: chat · speech · vision · player ·
-                  files · library · reminders · standing · sessions · memory ·
-                  learning · system
+                  files · library · reminders · goals · standing · sessions ·
+                  memory · learning · system
   app.py          create_app()
-tests/            156 tests, no network, ~3s
-evals/            72 scored decisions: routing, dispatch, grounding, time, tools
+tests/            193 tests, no network, ~2s
+evals/            83 scored decisions: routing, dispatch, grounding, time, schedules, tools
 ```
 
 Layers point one way only: `config → db → llm → experts/router →
@@ -216,15 +225,16 @@ cycles, which is what makes it possible to read any one file on its own.
 ```bash
 ./run.sh                             # macOS / Linux
 run.bat                              # Windows
-.venv/bin/python -m pytest -q        # 156 tests, offline, ~3s
+.venv/bin/python -m pytest -q        # 193 tests, offline, ~2s
 .venv/bin/python -m evals.run        # the scorecard, offline
 .venv/bin/python -m evals.run --live # …including the planner's tool choices
 ```
 
 ```
-ROUTING       26/26   100%          DISPATCH    10/10   100%
-GROUNDING     13/13   100%          TIMES         6/6   100%
-TOOLS (live)  17/17   100%          TOTAL       72/72   100%
+ROUTING       26/26   100%          DISPATCH    13/13   100%
+GROUNDING     13/13   100%          TIMES         7/7   100%
+SCHEDULES      6/6    100%          TOOLS (live) 17/18    94%
+                                    TOTAL        82/83    99%
 ```
 
 Tests prove the machinery works; evals ask whether the agent makes the right
@@ -293,5 +303,6 @@ A conversation turn is the same shape with the agent in the middle:
   to prove it is better before it ships.
 - Response models for the endpoints whose shape is fixed, so `/docs` shows
   what comes back as well as what goes in.
-- Long-horizon goals — "track this and check in weekly" — on top of the
-  standing-advice ledger that already exists.
+- Goals that change course: a follow-up that notices "still five hours a
+  night, three weeks running" and suggests something different, rather than
+  asking the same question each time.

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Collection, Dict, List, Optional, Tuple
 
 from aurora import tools as toolbox
 from aurora.experts import EXPERTS
@@ -45,7 +45,10 @@ Rules:
 - Only search_web for things that change: today's news, prices, scores,
   a release date. Never for general knowledge you already have.
 - A request to play, open or show something -> show_in_page.
-- A request to be reminded -> set_reminder.
+- A request to be reminded once -> set_reminder.
+- A request to be checked on, followed up or told something on a schedule
+  ("check in every Sunday about my sleep", "ask me how my knee is in three
+  days", "every morning give me the news") -> set_goal.
 - Asked for a document, PDF, report, write-up or something to print or keep
   -> make_document. You must pass the whole body as markdown: write it, do
   not describe it. Asked to change pages of an uploaded PDF -> edit_document.
@@ -153,10 +156,14 @@ def _call_tool(call: Any, expert: str, session_id: str) -> Tuple[Dict[str, Any],
 
 
 def plan_iter(text: str, *, expert: str, session_id: str,
-              history: Optional[List[Dict[str, str]]] = None):
+              history: Optional[List[Dict[str, str]]] = None,
+              allowed: Optional[Collection[str]] = None):
     """The loop as a generator: yields a record as each tool call starts and
     finishes, so the page can say what it is waiting on, and returns the
     PlanResult.
+
+    `allowed` narrows the agent's tools further (a scheduled check-in may
+    look things up, but not schedule more work).
 
     Never raises: if planning fails, the turn is simply answered without tools."""
     out = PlanResult()
@@ -166,7 +173,8 @@ def plan_iter(text: str, *, expert: str, session_id: str,
         return out
 
     messages = _opening_messages(text, expert, history)
-    schemas = toolbox.schemas(toolbox.tools_for(expert))   # each agent gets its own tools
+    names = [n for n in toolbox.tools_for(expert) if allowed is None or n in allowed]
+    schemas = toolbox.schemas(names)                         # each agent gets its own tools
     started = time.perf_counter()
     out.stopped = "budget"                                   # unless the loop ends sooner
 

@@ -109,6 +109,14 @@ def offline(card: Scorecard) -> None:
                  "" if got == c.due_at else f"expected {c.due_at}" +
                  (f" — {c.why}" if c.why else ""))
 
+    from aurora.skills.goals import parse_schedule
+    for c in ALL["schedules"]:
+        got = parse_schedule(c.text, NOW)
+        shown = got and (got["every_minutes"], got["first_run"].strftime("%Y-%m-%d %H:%M"))
+        ok = shown == (c.every, c.due_at)
+        card.add("schedules", ok, f"{c.text!r} → {shown}",
+                 "" if ok else f"expected {(c.every, c.due_at)}" + (f" — {c.why}" if c.why else ""))
+
     agent_mod.PLANNER = PLANNER
 
 

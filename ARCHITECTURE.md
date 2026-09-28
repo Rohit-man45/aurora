@@ -168,6 +168,41 @@ background threads and at most every few turns; a reaction in this turn
 ("that worked", "no, I said…") adjusts the confidence of the rules that were
 active on the *previous* one.
 
+### Checked before it is finished
+
+`critic.py`. A reply built on sources or tool results is compared with them
+by one fast model call, which flags only two things: a statement the evidence
+contradicts, and a claim to have found or done something the evidence does
+not show ("your vitamin D is 42" when the report says 18; "here is your meme"
+when `make_meme` failed). A flagged reply is not rewritten silently — Aurora
+adds "One correction: …" and says it, and the trace records the problem.
+
+Three limits keep it honest about its own cost: replies with nothing to check
+against are not checked, the check runs in a background thread with a
+six-second deadline so it can never hold a reply up, and a verdict without a
+correction is thrown away.
+
+### A turn with nobody talking: goals and the scheduler
+
+"Check in with me every Sunday about my sleep" is a *goal*
+(`skills/goals.py`). Its schedule is parsed locally, like a reminder's time,
+and it belongs to whichever specialist has been handling the conversation.
+
+`scheduler.py` is an asyncio task started in the app's lifespan. Once a
+minute it runs any goal whose time has come through `agent.check_in()` — the
+same route, retrieve, compose and check steps as a reply, so a check-in can
+search the web or read memories — and stores the message in the goal. The
+page asks every minute, shows a waiting check-in in the conversation, and
+files it there, so the person's answer has the context.
+
+| limit | why |
+|---|---|
+| at most 10 active goals, never more than hourly | an agent that acts on its own must stay cheap and quiet |
+| one goal runs at a time | a check-in calls models; ten at once would hit a free tier's rate limit |
+| a failed run retries in 30 minutes, and stops after 5 failures | a broken goal must not spend quota forever |
+| a missed run (the app was closed) runs once, not once per missed day | a week away should not produce seven check-ins |
+| a check-in may only look things up | it cannot create goals, reminders or files — or "every morning tell me the news" could schedule itself again |
+
 ---
 
 ## The parts
@@ -316,6 +351,7 @@ lives in the `aurora/db/` package, one file per table:
 | `db/reminders.py` | `reminders` | parsed reminders |
 | `db/documents.py` | `documents`, `doc_chunks` | the library, chunked for retrieval |
 | `db/standing.py` | `standing_advice` | the ledger, with what would invalidate each item |
+| `db/goals.py` | `goals` | follow-ups: the schedule, the next run, a check-in waiting to be shown |
 | `db/quota.py` | `quota_usage` | requests and tokens per model per day |
 
 `db/core.py` has four helpers — `rows`, `row`, `run` and `transaction` — over
@@ -343,7 +379,7 @@ never text the agent read on a page.
 
 Two different questions, kept apart on purpose.
 
-**Tests** ask *does the machinery work* — 156 of them, no network, ~3s:
+**Tests** ask *does the machinery work* — 193 of them, no network, ~2s:
 
 ```bash
 .venv/bin/python -m pytest -q
@@ -380,12 +416,16 @@ moves when a prompt changes and no code did.
 
 ```
 ROUTING       26/26   100%      which specialist takes this turn
-DISPATCH      10/10   100%      one plain request, or does it need a plan
+DISPATCH      13/13   100%      one plain request, or does it need a plan
 GROUNDING     13/13   100%      web, documents, reference images — or none
-TIMES           6/6   100%      what "tonight at nine" resolves to
-TOOLS (live)  17/17   100%      which tools the planning model reaches for
-TOTAL         72/72   100%
+TIMES           7/7   100%      what "tonight at nine" resolves to
+SCHEDULES       6/6   100%      what "every Sunday evening" resolves to
+TOOLS (live)  17/18    94%      which tools the planning model reaches for
+TOTAL         82/83    99%
 ```
+
+The one live miss varies between runs: the health agent sometimes looks up
+the protein question itself instead of asking the fitness specialist.
 
 The offline sections are deterministic and run in about a second. The live
 section is not — a model choosing tools is a sample, not a function — so it
@@ -415,3 +455,5 @@ nothing.
 | Prompts beside their capability | no single prompt registry | you read a capability and its instructions together, and they change together. |
 | Server-side markdown stripping | duplicates a model instruction | the model complies most of the time; a voice agent needs always. |
 | Streaming as the default path | two code paths (buffered and streamed) | it hides the neural-TTS round trip inside generation time instead of adding to it. |
+| A scheduler inside the server, not a job queue | goals only run while Aurora is running | nothing to install or operate, and nothing acts on a person's behalf while they have Aurora closed. |
+| Self-check only on grounded replies | ungrounded answers are not checked | a claim can only be checked against evidence; checking chit-chat would cost a model call to learn nothing. |

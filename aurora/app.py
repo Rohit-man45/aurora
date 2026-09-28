@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import os
 from fastapi import FastAPI
@@ -11,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from aurora import __version__
 from aurora.api import mount
 from aurora.config import DB_PATH, DEFAULT_MODEL, STATIC_DIR
-from aurora import db
+from aurora import db, scheduler
 from aurora.llm import PROVIDERS, ready_providers
 from aurora.llm import client as llm_client
 from aurora.voice import tts_engine
@@ -48,7 +49,12 @@ async def lifespan(_: FastAPI):
         missing = [PROVIDERS[p]["keys_url"] for p in PROVIDERS if p not in live]
         print("[aurora]   only one provider configured — add a free key to raise the "
               "daily ceiling: " + ", ".join(missing), flush=True)
+    # Aurora's own clock: runs the goals she follows up on by herself.
+    clock = asyncio.create_task(scheduler.run_forever()) if scheduler.ENABLED else None
+    print(f"[aurora] scheduler {'on' if clock else 'off'}", flush=True)
     yield
+    if clock:
+        clock.cancel()
     db.close()
 
 

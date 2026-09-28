@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from aurora import db
 from aurora.experts import DEFAULT_EXPERT
@@ -55,6 +55,12 @@ _CLOCK_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
 _AT_CLOCK = re.compile(
     r"\bat\s+(\d{1,2}|" + "|".join(_CLOCK_WORDS) + r")(?::(\d{2}))?\s*(am|pm)?\b", re.I)
 _TOMORROW = re.compile(r"\b(tomorrow|tonight|this evening|next week)\b", re.I)
+# "tomorrow evening" means the evening, not 9am.
+PART_OF_DAY = {"morning": (9, 0), "afternoon": (14, 0), "evening": (19, 0), "night": (21, 0)}
+_PART = re.compile(r"\b(morning|afternoon|evening|night)\b", re.I)
+# Stripped from the subject: "tomorrow morning" is when, not what.
+_WHEN_WORDS = re.compile(r"\b(?:tomorrow|tonight|this evening|next week)"
+                         r"(?:\s+(?:morning|afternoon|evening|night))?\b", re.I)
 
 _PERSON = {"my": "your", "mine": "yours", "myself": "yourself",
            "i": "you", "me": "you", "i'm": "you're", "im": "you're",
@@ -70,16 +76,33 @@ _ABOUT = re.compile(
     r"\b(?:to|about|that|for)\s+(.{2,160}?)\s*$", re.I | re.S)
 
 
-def parse_reminder(text: str, now: Optional[dt.datetime] = None
-                   ) -> Optional[Dict[str, Any]]:
-    """Turn 'remind me in two days to recheck my temperature' into a due time
-    and a subject, or None if this is not a reminder at all."""
-    raw = (text or "").strip()
-    if not REMIND_INTENT.search(raw):
+def clock_time(text: str, part: str = "") -> Optional[Tuple[int, int]]:
+    """'at 9', 'at 7:30pm', 'at six' as (hour, minute), or None. `part` is
+    'morning', 'evening' or 'night' when the words say so, and settles an
+    hour given without am or pm."""
+    clock = _AT_CLOCK.search(text or "")
+    if not clock:
         return None
-    now = now or dt.datetime.now()
-    due: Optional[dt.datetime] = None
+    spoken = clock.group(1).lower()
+    hour = _CLOCK_WORDS[spoken] if spoken in _CLOCK_WORDS else int(spoken)
+    minute = int(clock.group(2) or 0)
+    meridiem = (clock.group(3) or "").lower()
+    if meridiem == "pm" and hour < 12:
+        hour += 12
+    if meridiem == "am" and hour == 12:
+        hour = 0
+    if not meridiem and hour < 12 and part in ("evening", "night"):
+        hour += 12                  # "tonight at 9" is 21:00
+    elif (not meridiem and hour < 8 and part != "morning"
+          and spoken not in ("midnight", "noon")):
+        hour += 12                  # "at 7" almost always means the evening
+    return min(hour, 23), minute
 
+
+def parse_when(text: str, now: Optional[dt.datetime] = None) -> Optional[dt.datetime]:
+    """The time in 'in two days', 'tomorrow morning', 'tonight at 9', or None."""
+    raw = text or ""
+    now = now or dt.datetime.now()
     m = _IN_DELAY.search(raw)
     if m:
         word = m.group(1).lower()
@@ -91,46 +114,43 @@ def parse_reminder(text: str, now: Optional[dt.datetime] = None
                 count = 1
         unit = m.group(2).lower().rstrip(".")
         seconds = _UNITS.get(unit) or _UNITS.get(unit.rstrip("s")) or 3600
-        due = now + dt.timedelta(seconds=count * seconds)
-    else:
-        day = _TOMORROW.search(raw)
-        base = now
-        evening = False
-        if day:
-            which = day.group(1).lower()
-            evening = which in ("tonight", "this evening")
-            if which == "tomorrow":
-                base = (now + dt.timedelta(days=1)).replace(hour=9, minute=0)
-            elif which == "next week":
-                base = (now + dt.timedelta(days=7)).replace(hour=9, minute=0)
-            else:                                   # tonight / this evening
-                base = now.replace(hour=20, minute=0)
-                if base <= now:
-                    base = now + dt.timedelta(hours=2)
-            due = base
-        clock = _AT_CLOCK.search(raw)
-        if clock:
-            spoken = clock.group(1).lower()
-            hour = _CLOCK_WORDS[spoken] if spoken in _CLOCK_WORDS else int(spoken)
-            minute = int(clock.group(2) or 0)
-            meridiem = (clock.group(3) or "").lower()
-            if meridiem == "pm" and hour < 12:
-                hour += 12
-            if meridiem == "am" and hour == 12:
-                hour = 0
-            if not meridiem and hour < 12 and evening:
-                # "tonight at 9" is 21:00. Without this the hour stayed 9,
-                # fell before now, and rolled to 9am tomorrow.
-                hour += 12
-            elif not meridiem and hour < 8 and spoken not in ("midnight", "noon"):
-                hour += 12          # "at 7" almost always means the evening
-                                    # — but midnight is midnight.
-            target = (due or now).replace(hour=min(hour, 23), minute=minute,
-                                          second=0, microsecond=0)
-            if target <= now:
-                target += dt.timedelta(days=1)
-            due = target
+        return now + dt.timedelta(seconds=count * seconds)
 
+    due: Optional[dt.datetime] = None
+    evening = False
+    found = _PART.search(raw)
+    part = found.group(1).lower() if found else ""
+    day = _TOMORROW.search(raw)
+    if day:
+        which = day.group(1).lower()
+        evening = which in ("tonight", "this evening") or part in ("evening", "night")
+        hour, minute = PART_OF_DAY.get(part, (9, 0))
+        if which == "tomorrow":
+            due = (now + dt.timedelta(days=1)).replace(hour=hour, minute=minute)
+        elif which == "next week":
+            due = (now + dt.timedelta(days=7)).replace(hour=hour, minute=minute)
+        else:                                       # tonight / this evening
+            due = now.replace(hour=20, minute=0)
+            if due <= now:
+                due = now + dt.timedelta(hours=2)
+    clock = clock_time(raw, "evening" if evening else "")
+    if clock:
+        target = (due or now).replace(hour=clock[0], minute=clock[1],
+                                      second=0, microsecond=0)
+        if target <= now:
+            target += dt.timedelta(days=1)
+        due = target
+    return due
+
+
+def parse_reminder(text: str, now: Optional[dt.datetime] = None
+                   ) -> Optional[Dict[str, Any]]:
+    """Turn 'remind me in two days to recheck my temperature' into a due time
+    and a subject, or None if this is not a reminder at all."""
+    raw = (text or "").strip()
+    if not REMIND_INTENT.search(raw):
+        return None
+    due = parse_when(raw, now)
     if due is None:
         return None
 
@@ -138,7 +158,7 @@ def parse_reminder(text: str, now: Optional[dt.datetime] = None
     body = REMIND_INTENT.sub("", raw)
     body = _IN_DELAY.sub("", body)
     body = _AT_CLOCK.sub("", body)
-    body = _TOMORROW.sub("", body)
+    body = _WHEN_WORDS.sub("", body)
     about = _ABOUT.search(body.strip(" ,.!?"))
     if about:
         subject = about.group(1).strip(" ,.!?")

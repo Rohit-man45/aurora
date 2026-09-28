@@ -8,8 +8,12 @@
     6 act        call the model, streaming or all at once
     7 learn      log the turn, read feedback, mine memories and advice
 
-Each step writes to a Trace, which comes back with the reply and is kept for
-/api/trace, so any answer can be explained afterwards.
+A grounded reply is checked against its evidence before it is finished
+(aurora/critic.py). Each step writes to a Trace, which comes back with the
+reply and is kept for /api/trace, so any answer can be explained afterwards.
+
+A turn runs one of three ways: respond() and stream() answer a message, and
+check_in() is started by the scheduler for a goal, with nobody talking.
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any, Deque, Dict, Iterator, List, Optional, Tuple
 
 from aurora.config import HISTORY_WINDOW
-from aurora import db
+from aurora import critic, db
 from aurora.experts import EXPERTS
 from aurora.learning import (detect_signal, fetch_rules, mark_used,
                              record_signal, reinforce)
@@ -37,6 +41,7 @@ from aurora.memory import extract_memories, maybe_consolidate, recall, touch_mem
 from aurora.planner import plan_iter
 from aurora.prompt import build_system_instruction
 from aurora.router import consult_depth, expert_or_default, route_expert
+from aurora.skills.goals import goal_add, wants_goal
 from aurora.skills.library import library_search, ordered_sources
 from aurora.skills.media import resolve_view, view_payload
 from aurora.skills.references import (last_topic, reference_subject,
@@ -65,6 +70,7 @@ class Turn:
     expert_req: Optional[str] = None
     model_req: Optional[str] = None
     auto_route: bool = True
+    scheduled: bool = False          # started by the scheduler, not by the person
 
     @property
     def has_image(self) -> bool:
@@ -112,6 +118,7 @@ class Context:
     files: List[Dict[str, Any]] = field(default_factory=list)
     reminder: Optional[Dict[str, Any]] = None
     planned: Optional[Dict[str, Any]] = None
+    checked: Optional[Dict[str, Any]] = None     # the critic's verdict
 
 
 @dataclass
@@ -191,14 +198,28 @@ _COMPOUND = re.compile(
 
 
 def shortcut(turn: Turn, trace: Trace) -> Optional[Dict[str, Any]]:
-    """A reminder or a viewer action ("play X"), answered with a pattern and
-    a lookup instead of a model: instant, free, and no invented dates."""
+    """A follow-up, a reminder or a viewer action ("play X"), answered with a
+    pattern and a lookup instead of a model: instant, free, no invented dates."""
     if not turn.text or turn.has_image or turn.document is not None:
         return None
     if should_plan(turn) and _COMPOUND.search(turn.text):
         trace.step("shortcut", skipped="compound request — planning instead")
         return None
     eid = expert_or_default(turn.expert_req)
+
+    # Before reminders: "remind me every morning" is a goal, not one reminder.
+    if wants_goal(turn.text):
+        made = goal_add(turn.text, "", eid, turn.session_id)
+        if not made["ok"]:
+            line = made["note"]
+        elif made["schedule"].startswith("once"):
+            line = f"Done. I will check in with you {made['first']}."
+        else:
+            line = f"Done. I will check in with you {made['schedule']}, the first time {made['first']}."
+        trace.step("shortcut", skill="goals", kind="deterministic",
+                   schedule=made.get("schedule"), model_calls=0)
+        _log(turn, eid, line)
+        return _skill_reply(turn, eid, line, trace, "Follow-up", goal=made)
 
     wanted = parse_reminder(turn.text)
     if wanted:
@@ -208,7 +229,7 @@ def shortcut(turn: Turn, trace: Trace) -> Optional[Dict[str, Any]]:
         trace.step("shortcut", skill="reminders", kind="deterministic",
                    due_at=saved["due_at"], model_calls=0)
         _log(turn, eid, line)
-        return _skill_reply(turn, eid, line, trace, reminder=dict(saved, when=when))
+        return _skill_reply(turn, eid, line, trace, "Reminder", reminder=dict(saved, when=when))
 
     wants = resolve_view(turn.text)
     if wants:
@@ -217,7 +238,7 @@ def shortcut(turn: Turn, trace: Trace) -> Optional[Dict[str, Any]]:
         trace.step("shortcut", skill="viewer", kind="deterministic",
                    intent=wants.get("kind"), ok=bool(view.get("ok")), model_calls=0)
         _log(turn, eid, line)
-        return _skill_reply(turn, eid, line, trace, view=view)
+        return _skill_reply(turn, eid, line, trace, "Viewer", view=view)
     return None
 
 
@@ -234,13 +255,13 @@ def expert_card(eid: str) -> Dict[str, Any]:
             "palette": ex["palette"], "accent": ex["accent"]}
 
 
-def _skill_reply(turn: Turn, eid: str, line: str, trace: Trace,
+def _skill_reply(turn: Turn, eid: str, line: str, trace: Trace, label: str,
                  **extra: Any) -> Dict[str, Any]:
     """A shortcut's answer, in the same shape as a model's."""
     remember_trace(trace)
     return {
         "reply": line, "session_id": turn.session_id, "model": "local",
-        "model_label": "Reminder" if "reminder" in extra else "Viewer",
+        "model_label": label,
         "latency_ms": 0, "prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0,
         "rules_applied_count": 0, "grounded": False,
         **expert_card(eid), "handoff": None, "signal": None, "sources": [], "memories_used": [],
@@ -334,7 +355,8 @@ def plan_steps(turn: Turn, plan_: Plan, trace: Trace):
     finishes, so the page can say "Calling Quill…", and returns the
     PlanResult. (A for-loop would drop that return value, hence next().)"""
     steps = plan_iter(_plan_request(turn), expert=plan_.expert,
-                      session_id=turn.session_id, history=_plan_history(turn))
+                      session_id=turn.session_id, history=_plan_history(turn),
+                      allowed=CHECK_IN_TOOLS if turn.scheduled else None)
     while True:
         try:
             record = next(steps)
@@ -526,6 +548,26 @@ def references_now(ctx: Context, session_id: str) -> Tuple[Optional[Dict[str, An
     return found, None
 
 
+def self_check(reply: str, ctx: Context, trace: Trace) -> str:
+    """The critic's correction for a grounded reply, or "" when the reply is
+    fine, has nothing to be checked against, or the check ran out of time."""
+    if not reply or not critic.needs_check(ctx.sources, ctx.observations):
+        return ""
+    started = time.perf_counter()
+    try:
+        verdict = _background.submit(critic.check_reply, reply, ctx.sources,
+                                     ctx.observations).result(timeout=critic.CHECK_SECONDS)
+    except Exception:                                 # timed out, or no model answered
+        verdict = None
+    ms = int((time.perf_counter() - started) * 1000)
+    if verdict is None:
+        trace.step("check", verdict=None, ms=ms)
+        return ""
+    ctx.checked = verdict
+    trace.step("check", ok=verdict["ok"], problems=verdict["problems"], ms=ms)
+    return "" if verdict["ok"] else spoken_text(verdict["correction"])
+
+
 # --------------------------------------------------------------------------- #
 # 7. Learn
 # --------------------------------------------------------------------------- #
@@ -635,6 +677,7 @@ def answer_payload(turn: Turn, plan: Plan, ctx: Context, trace: Trace, *,
         "files": ctx.files or None,
         "reminder": ctx.reminder,
         "planned": ctx.planned,
+        "checked": ctx.checked,
         "document": ({"name": turn.doc_name, "kind": doc["kind"], "pages": doc["pages"],
                       "chars": doc["chars"], "summary": doc["summary"]} if doc else None),
         "trace": trace.as_dict(),
@@ -667,6 +710,9 @@ def respond(turn: Turn) -> Dict[str, Any]:
     signal = learn_from_turn(turn.session_id, plan.expert, turn.text,
                              [r["id"] for r in ctx.rules])
     reply = spoken_text(result["text"])
+    correction = self_check(reply, ctx, trace)
+    if correction:
+        reply += "\n\n" + correction
     learn(turn, plan, ctx, reply, trace, signal=signal)
     quota = bump_quota(model, result["total_tokens"])
     remember_trace(trace)
@@ -729,6 +775,11 @@ def stream(turn: Turn) -> Iterator[Tuple[str, Dict[str, Any]]]:
     # Every reply is spoken, so markdown is stripped here rather than trusting
     # the model to leave it out.
     reply = spoken_text(alert + answer["text"]) or "I could not generate a response for that."
+    # The critic's correction is said out loud, after the reply it corrects.
+    correction = self_check(reply, ctx, trace)
+    if correction:
+        yield "delta", {"t": "\n\n" + correction}
+        reply += "\n\n" + correction
     learn(turn, plan, ctx, reply, trace, signal=signal)
     quota = bump_quota(answer["model"], answer["usage"]["total_tokens"])
     references, late = references_now(ctx, turn.session_id)
@@ -746,3 +797,57 @@ def stream(turn: Turn) -> Iterator[Tuple[str, Dict[str, Any]]]:
         if found:
             last_topic[turn.session_id] = found["subject"]
             yield "references", found
+
+
+# --------------------------------------------------------------------------- #
+# A turn started by the clock
+# --------------------------------------------------------------------------- #
+
+# A check-in may look things up, but not schedule more work or make files
+# that nobody is there to download.
+CHECK_IN_TOOLS = ("search_web", "search_documents", "recall_memory", "standing_advice",
+                  "ask_specialist", "current_time", "list_reminders")
+
+CHECK_IN_PROMPT = (
+    "SCHEDULED CHECK-IN, {now}. The person is not talking to you right now: you "
+    "are writing first, because they asked you to: \"{task}\". What they told you "
+    "before: {said}. Write the message you send them: two or three short "
+    "sentences that pick up something specific from that, and end with one "
+    "question they can answer. Do not mention schedules, goals, or that this "
+    "message was sent automatically.")
+
+
+def check_in(goal: Dict[str, Any]) -> Dict[str, Any]:
+    """Write the check-in for a goal whose time has come.
+
+    The same route, retrieve, compose and check steps as a reply, so a
+    check-in can use tools, memories and the conversation it came from. Only
+    the start and the end differ: nobody said anything, so nothing is read
+    as feedback, and the message waits in the goal until the page shows it."""
+    session_id = goal["session_id"] or f"goal-{goal['id']}"
+    # Their own recent words, quoted: a fast model picks up what it is shown.
+    said = [r["content"][:200] for r in db.sessions.history(session_id, 12)
+            if r["role"] == "user" and r["content"] and r["content"] != goal["task"]][-3:]
+    prompt = CHECK_IN_PROMPT.format(task=goal["task"], now=time.strftime("%A %-d %B, %-I:%M %p"),
+                                    said="; ".join(f'"{t}"' for t in said) or "nothing yet")
+    turn = Turn(text=prompt, session_id=session_id,
+                expert_req=goal["expert"], auto_route=False, scheduled=True)
+    trace = Trace(session_id=turn.session_id)
+    trace.step("perceive", scheduled_goal=goal["id"])
+
+    plan = route(turn, trace)
+    ctx = retrieve(turn, plan, trace, with_references=False)
+    system, messages, temperature = compose(turn, plan, ctx, trace)
+    result = generate(messages, plan.model, system=system, temperature=temperature,
+                      expert=plan.expert)
+    model = result.get("model_used", plan.model)
+    trace.step("act", model=model, latency_ms=result["latency_ms"],
+               tokens=result["total_tokens"])
+
+    text = spoken_text(result["text"])
+    correction = self_check(text, ctx, trace)
+    if correction:
+        text += " " + correction
+    bump_quota(model, result["total_tokens"])
+    remember_trace(trace)
+    return {"text": text, "expert": plan.expert, "model": model}

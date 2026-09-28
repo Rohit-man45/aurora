@@ -1431,6 +1431,14 @@
       <div id="remList" class="px-2 pb-2 flex flex-col gap-1 max-h-[24vh] overflow-y-auto"></div>
     </div>
 
+    <div id="goalWrap" hidden>
+      <div class="px-4 pt-3 pb-1 text-[10px] font-bold tracking-[.16em] text-zinc-600 flex items-center justify-between">
+        <span>FOLLOW-UPS</span>
+        <span id="goalCount" class="rem-badge" hidden></span>
+      </div>
+      <div id="goalList" class="px-2 pb-2 flex flex-col gap-1 max-h-[24vh] overflow-y-auto"></div>
+    </div>
+
     <div class="px-4 pt-3 pb-1 text-[10px] font-bold tracking-[.16em] text-zinc-600 flex items-center justify-between">
       <span>LIBRARY</span>
       <button id="libAdd" class="press text-zinc-500 hover:text-zinc-200" title="Keep a document so you can ask about it any time">+ Add</button>
@@ -2617,6 +2625,16 @@ function decorateAI(wrap, text, userMsg, meta) {
     row.appendChild(g);
   }
 
+  // The self-check: this reply was compared with its sources and tool results.
+  if (meta && meta.checked) {
+    const c = document.createElement("span");
+    c.className = "metric";
+    c.textContent = meta.checked.ok ? "CHECKED \u2713" : "CORRECTED";
+    c.title = meta.checked.ok ? "Checked against its sources"
+                              : (meta.checked.problems || []).join("\n");
+    row.appendChild(c);
+  }
+
   const corr = document.createElement("form");
   corr.className = "lg hidden w-full flex items-center gap-2 pl-4 pr-1.5 py-1.5";
   corr.style.borderRadius = "var(--r-outer)";
@@ -2794,7 +2812,9 @@ async function sendMessage(text) {
     renderAI(state.lastAI, state.lastUser, { grounded: payload.grounded,
                                              document: payload.document,
                                              sources: payload.sources,
-                                             files: payload.files });
+                                             files: payload.files,
+                                             checked: payload.checked });
+    if (madeGoal(payload)) loadGoals(false);
     state.busy = false;
     loadSessions();
     speak(state.lastAI);
@@ -2855,9 +2875,11 @@ async function streamTurn(text, image, thinking) {
     decorateAI(wrap, state.lastAI, state.lastUser,
                payload ? { grounded: payload.grounded, document: payload.document,
                            sources: payload.sources, files: payload.files,
+                           checked: payload.checked,
                            references: payload.references || lateRefs } : null);
     if (payload) applyTelemetry(payload);
     if (payload && payload.reminder) loadReminders(false);
+    if (payload && madeGoal(payload)) loadGoals(false);
     if (payload && payload.view) Dock.handle(payload.view);
     // Extraction is asynchronous, so the ledger is re-read a moment later.
     if (payload && payload.withdrawn && payload.withdrawn.length) loadStanding();
@@ -5204,6 +5226,85 @@ async function loadReminders(announce) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
+   Follow-ups — goals Aurora runs by herself. The server writes each check-in
+   when its time comes; this lists the goals and brings a waiting check-in
+   into the conversation, where the reply to it has the context.
+   ═══════════════════════════════════════════════════════════════════════ */
+function madeGoal(p) {
+  return !!(p.goal || (p.planned && (p.planned.calls || []).some((c) => c.tool === "set_goal")));
+}
+
+async function loadGoals(announce) {
+  const wrap = $("goalWrap"), host = $("goalList"), badge = $("goalCount");
+  if (!wrap) return;
+  let data;
+  try { data = await (await fetch(API + "/api/goals")).json(); }
+  catch (_) { return; }
+
+  const goals = data.goals || [];
+  wrap.hidden = !goals.length;
+  badge.hidden = !goals.length;
+  badge.textContent = goals.length + " ACTIVE";
+  host.innerHTML = "";
+
+  goals.forEach((g) => {
+    const row = document.createElement("div");
+    row.className = "rem-row";
+    const main = document.createElement("div");
+    main.className = "rem-main";
+    const sub = document.createElement("div");
+    sub.className = "rem-sub"; sub.textContent = g.task;
+    const when = document.createElement("div");
+    when.className = "rem-when";
+    when.textContent = g.schedule.startsWith("once")
+      ? "Once, " + g.next
+      : g.schedule.charAt(0).toUpperCase() + g.schedule.slice(1) + " \u00b7 next " + g.next;
+    main.append(sub, when);
+
+    const now = document.createElement("button");
+    now.className = "rem-tick press"; now.innerHTML = "&#9656;";
+    now.title = "Check in now";
+    now.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      now.disabled = true; now.textContent = "\u2026";
+      try {
+        const r = await fetch(API + "/api/goals/" + g.id + "/run", { method: "POST" });
+        if (!r.ok) toast((await r.json()).detail || "Could not check in just now.");
+      } catch (_) {}
+      loadGoals(true);
+    });
+
+    const stop = document.createElement("button");
+    stop.className = "rem-tick press"; stop.innerHTML = "&#10005;";
+    stop.title = "Stop following up";
+    stop.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      try { await fetch(API + "/api/goals/" + g.id, { method: "DELETE" }); } catch (_) {}
+      loadGoals(false);
+    });
+    row.append(main, now, stop);
+    host.appendChild(row);
+  });
+
+  // A check-in that is waiting is shown, spoken, and filed into this
+  // conversation — once, because /seen clears it on the server.
+  if (announce === false) return;
+  const pending = data.pending || [];
+  for (const c of pending) {
+    ignite();
+    renderAI(c.text, "", null);
+    if (state.ttsEnabled) speak(c.text);
+    try {
+      await fetch(API + "/api/goals/" + c.goal_id + "/seen", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: state.sessionId }),
+      });
+    } catch (_) {}
+  }
+  if (pending.length) loadSessions();
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
    Document library — keep a file once, ask about it in any later session.
    Retrieval happens server-side; this is the shelf you put things on.
    ═══════════════════════════════════════════════════════════════════════ */
@@ -7141,6 +7242,9 @@ loadLibrary();
 // left running.
 loadReminders(true);
 setInterval(() => loadReminders(true), 600000);
+// Check-ins are written on the server's clock; the page looks every minute.
+loadGoals(true);
+setInterval(() => loadGoals(true), 60000);
 loadStanding();
 paintSpeaker();
 setStatus("IDLE");

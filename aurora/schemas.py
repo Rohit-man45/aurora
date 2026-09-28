@@ -51,6 +51,17 @@ class ReminderRequest(BaseModel):
     session_id: str = ""
 
 
+class GoalRequest(BaseModel):
+    request: str              # what to follow up on, in the person's words
+    when: str = ""            # "every Sunday evening"; the request is tried if empty
+    expert: Optional[str] = None
+    session_id: str = ""
+
+
+class CheckInSeen(BaseModel):
+    session_id: str           # the conversation the check-in was shown in
+
+
 class SummaryRequest(BaseModel):
     session_id: str
     expert: Optional[str] = None

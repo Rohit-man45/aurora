@@ -22,6 +22,7 @@ from aurora.llm import candidate_models, run_model
 from aurora.memory import recall
 from aurora.skills.authoring import edit_pdf as _edit_pdf, last_pdf, make_document as _make_document
 from aurora.skills.imaging import last_image, make_meme as _make_meme, reshape as _reshape
+from aurora.skills.goals import goal_add
 from aurora.skills.library import library_search, library_list
 from aurora.skills.media import resolve_view, view_payload
 from aurora.skills.references import references_for
@@ -106,6 +107,16 @@ def _set_reminder(subject: str, when: str, *, expert: str, session_id: str) -> D
     saved = reminder_add(parsed["subject"], parsed["due_at"], expert, session_id)
     return {"ok": True, "subject": saved["subject"], "due_at": saved["due_at"],
             "spoken": say_when(saved["due_at"]), "id": saved.get("id")}
+
+
+def _set_goal(request: str, when: str = "", *, expert: str, session_id: str) -> Dict[str, Any]:
+    """Something to follow up on by itself, later or on a schedule. Like a
+    reminder, the model passes the person's words and the code parses them."""
+    made = goal_add(request, when, expert, session_id)
+    if not made["ok"]:
+        return {"ok": False, "note": made["note"]}
+    return {"ok": True, "schedule": made["schedule"], "first": made["first"], "id": made["id"],
+            "note": "Saved. You will write the check-in yourself when the time comes."}
 
 
 def _list_reminders(*, expert: str, session_id: str) -> Dict[str, Any]:
@@ -304,6 +315,16 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
                         "'tomorrow morning'.", required=True)),
          _set_reminder, doing="Setting the reminder"),
 
+    Tool("set_goal",
+         "Follow up by yourself, later or on a schedule: check in, ask how something "
+         "went, or send something regularly. For a one-off note at a time, use "
+         "set_reminder instead.",
+         _obj(request=_str("What to follow up on, in their words, e.g. 'check how my "
+                           "sleep has been'.", required=True),
+              when=_str("When, in their words: 'every Sunday evening', 'every morning', "
+                        "'in three days'.", required=True)),
+         _set_goal, doing="Scheduling the follow-up"),
+
     Tool("list_reminders", "Everything currently on this person's reminder list.",
          _obj(), _list_reminders, doing="Checking your reminders"),
 
@@ -378,7 +399,7 @@ TOOLS: Dict[str, Tool] = {t.name: t for t in [
 # Each agent is offered only its own tools (a mindfulness coach has no reason
 # to read medical documents), plus the makers, which everyone may call.
 _MAKERS = ["make_document", "edit_document", "make_meme", "reshape_image"]
-_EVERY_AGENT = ["current_time", "show_in_page", "set_reminder", "list_reminders",
+_EVERY_AGENT = ["current_time", "show_in_page", "set_reminder", "set_goal", "list_reminders",
                 "recall_memory", "ask_specialist"] + _MAKERS
 AGENT_TOOLS: Dict[str, List[str]] = {
     "allrounder": list(TOOLS),                                   # the generalist keeps all of them

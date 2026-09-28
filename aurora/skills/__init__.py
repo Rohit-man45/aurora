@@ -40,7 +40,8 @@ class Skill:
 
 def catalog() -> List[Dict[str, str]]:
     """Every skill, for /api/skills/catalog and for the docs."""
-    from aurora.skills import (documents, handover, library, media, references,
+    from aurora import critic
+    from aurora.skills import (documents, goals, handover, library, media, references,
                                reminders, standing, vision, web)
 
     return [s.as_dict() for s in (
@@ -77,4 +78,12 @@ def catalog() -> List[Dict[str, str]]:
         Skill("handover", "generative",
               "Writes a summary of the consultation for a real professional.",
               None, handover.handover_note),
+        Skill("goals", "generative",
+              "Follows up by itself: 'every Sunday evening' is parsed locally, and "
+              "when the time comes the scheduler writes a check-in through the agent loop.",
+              goals.wants_goal, goals.goal_add),
+        Skill("self-check", "generative",
+              "Checks a grounded reply against its sources and tool results, and "
+              "corrects a claim they do not back up, out loud.",
+              critic.needs_check, critic.check_reply),
     )]

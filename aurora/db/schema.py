@@ -135,6 +135,26 @@ CREATE TABLE IF NOT EXISTS quota_usage (
 
 CREATE INDEX IF NOT EXISTS idx_history_session
     ON conversation_history(session_id, id);
+
+/* Things Aurora follows up on by herself. `pending` is a check-in that has
+   been written but not yet shown; every_minutes = 0 means run once. */
+CREATE TABLE IF NOT EXISTS goals (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    task           TEXT NOT NULL,
+    schedule       TEXT NOT NULL,
+    every_minutes  INTEGER DEFAULT 0,
+    next_run_at    TEXT,
+    expert         TEXT,
+    session_id     TEXT,
+    status         TEXT DEFAULT 'active',
+    runs           INTEGER DEFAULT 0,
+    failures       INTEGER DEFAULT 0,
+    last_run_at    TEXT,
+    last_error     TEXT,
+    pending        TEXT,
+    pending_at     TEXT,
+    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 # Columns added after the first release. Each is added only if missing, so an

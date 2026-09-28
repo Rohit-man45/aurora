@@ -8,6 +8,7 @@
     files      files the agents made, and GIFs
     library    documents kept for later
     reminders  reminders
+    goals      follow-ups Aurora runs by herself, and their check-ins
     standing   the standing-advice ledger
     sessions   past conversations, search, handover notes
     memory     long-term memories
@@ -21,6 +22,7 @@ from fastapi import FastAPI
 from aurora.api import (
     chat,
     files,
+    goals,
     learning,
     library,
     memory,
@@ -35,7 +37,7 @@ from aurora.api import (
 
 ROUTERS = [
     system.router, chat.router, speech.router, vision.router, player.router,
-    files.router, library.router, reminders.router, standing.router,
+    files.router, library.router, reminders.router, goals.router, standing.router,
     sessions.router, memory.router, learning.router,
 ]
 
