@@ -9,6 +9,7 @@
     library    documents kept for later
     reminders  reminders
     goals      follow-ups Aurora runs by herself, and their check-ins
+    connectors outside services you switch on, like web search
     standing   the standing-advice ledger
     sessions   past conversations, search, handover notes
     memory     long-term memories
@@ -21,6 +22,7 @@ from fastapi import FastAPI
 
 from aurora.api import (
     chat,
+    connectors,
     files,
     goals,
     learning,
@@ -37,7 +39,8 @@ from aurora.api import (
 
 ROUTERS = [
     system.router, chat.router, speech.router, vision.router, player.router,
-    files.router, library.router, reminders.router, goals.router, standing.router,
+    files.router, library.router, reminders.router, goals.router, connectors.router,
+    standing.router,
     sessions.router, memory.router, learning.router,
 ]
 

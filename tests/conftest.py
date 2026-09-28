@@ -41,6 +41,17 @@ def no_background_mining(monkeypatch):
     monkeypatch.setattr(agent, "mine_standing_async", lambda *a, **k: None)
 
 
+@pytest.fixture(autouse=True)
+def no_model_listing(monkeypatch):
+    """/api/health and /api/models ask Gemini which models the key has; with a
+    real key in .env that is a network call. Tests use the built-in catalogue."""
+    from aurora import llm
+    from aurora.api import system
+    from aurora.skills import vision
+    for module in (llm, system, vision):
+        monkeypatch.setattr(module, "list_models", lambda force=False: [])
+
+
 @pytest.fixture(scope="session")
 def client():
     """A client with the lifespan run, so the schema exists."""

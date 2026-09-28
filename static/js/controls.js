@@ -141,6 +141,7 @@ const PLUS_ACTIONS = {
   camera:  takePhoto,
   studio:  () => Studio.open(),
   library: () => $("libFile").click(),
+  web:     () => setConnector("web", !state.webOn),
 };
 $("plusMenu").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-act]");

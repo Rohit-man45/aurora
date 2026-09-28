@@ -182,6 +182,23 @@ against are not checked, the check runs in a background thread with a
 six-second deadline so it can never hold a reply up, and a verdict without a
 correction is thrown away.
 
+### Connectors: web search on every question
+
+`connectors.py` holds the connectors a person can switch on; their state is
+one row each in the `connectors` table. There is one so far, **Web search**.
+Normally the web is searched only when a question needs today (the guard
+above, or the planner's `search_web`). With the connector on, every question
+is searched: `retrieve_steps` calls `web_connector()`, which yields a "Searching
+the web" event for the page, runs the same `gather_sources()` search, and
+adds the results to the turn's sources, so they are cited and self-checked
+like any other. It skips a turn that has already searched, and scheduled
+check-ins. No account is needed: DuckDuckGo and Wikipedia by default, Brave or
+Tavily when a key is set.
+
+(Why not Google itself: Google's Custom Search API is closed to new customers
+and ends on 1 January 2027, and Gemini's Grounding with Google Search is not
+on the free tier, and its terms require its answer to be shown unmodified.)
+
 ### A turn with nobody talking: goals and the scheduler
 
 "Check in with me every Sunday about my sleep" is a *goal*
@@ -364,6 +381,7 @@ lives in the `aurora/db/` package, one file per table:
 | `db/documents.py` | `documents`, `doc_chunks` | the library, chunked for retrieval |
 | `db/standing.py` | `standing_advice` | the ledger, with what would invalidate each item |
 | `db/goals.py` | `goals` | follow-ups: the schedule, the next run, a check-in waiting to be shown |
+| `db/connectors.py` | `connectors` | which connectors are switched on |
 | `db/quota.py` | `quota_usage` | requests and tokens per model per day |
 
 `db/core.py` has four helpers — `rows`, `row`, `run` and `transaction` — over
@@ -391,7 +409,7 @@ never text the agent read on a page.
 
 Two different questions, kept apart on purpose.
 
-**Tests** ask *does the machinery work* — 199 of them, no network, ~2s:
+**Tests** ask *does the machinery work* — 205 of them, no network, ~2s:
 
 ```bash
 .venv/bin/python -m pytest -q

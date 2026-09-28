@@ -680,7 +680,7 @@ const AgentWork = (() => {
     if (label) {
       // Past tense once it is done: "Called Quill", "Searched the web".
       label.textContent = label.textContent.replace(/\u2026$/, "")
-        .replace(/^Calling /, "Called ")
+        .replace(/^Calling /, "Called ").replace(/^Searching /, "Searched ")
         + (rec && rec.ms ? "  " + (rec.ms / 1000).toFixed(1) + "s" : "");
     }
   }

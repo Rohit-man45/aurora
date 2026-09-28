@@ -230,6 +230,15 @@ def _search_keyless(query: str, limit: int) -> List[Dict[str, str]]:
     return out[:limit]
 
 
+def search_engine() -> str:
+    """The engine search_web will use, for showing to the person."""
+    if os.getenv("BRAVE_API_KEY", "").strip():
+        return "Brave Search"
+    if os.getenv("TAVILY_API_KEY", "").strip():
+        return "Tavily"
+    return "DuckDuckGo and Wikipedia"
+
+
 def search_web(query: str, limit: int = WEB_MAX_SOURCES) -> List[Dict[str, str]]:
     """Search results, from the best back end that is actually configured."""
     query = (query or "").strip()

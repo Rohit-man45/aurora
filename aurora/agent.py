@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any, Deque, Dict, Iterator, List, Optional, Tuple
 
 from aurora.config import HISTORY_WINDOW
-from aurora import critic, db
+from aurora import connectors, critic, db
 from aurora.experts import EXPERTS
 from aurora.learning import (detect_signal, fetch_rules, mark_used,
                              record_signal, reinforce)
@@ -415,9 +415,22 @@ def retrieve_steps(turn: Turn, plan: Plan, trace: Trace, *, with_references: boo
         # No plan, or the planner is down: search the library, then the web.
         ctx.sources = library_search(turn.text) if turn.text else []
         searched = "library" if ctx.sources else None
-        if turn.text and not ctx.sources and wants_web(turn.text):
+        # A check-in's text is our own prompt, not a question to search for;
+        # it can still search through the planner's search_web tool.
+        if turn.text and not turn.scheduled and not ctx.sources and wants_web(turn.text):
             ctx.sources = gather_sources(turn.text)
             searched = "web"
+
+    # The web search connector: while it is on, every question is searched,
+    # unless this turn has searched the web already.
+    planner_searched = any(c["tool"] == "search_web" for c in (ctx.planned or {}).get("calls", []))
+    if (turn.text and not turn.scheduled and connectors.is_on("web")
+            and searched != "web" and not planner_searched):
+        found = yield from web_connector(turn.text, trace)
+        seen = {s.get("url") for s in ctx.sources}
+        ctx.sources += [s for s in found if s.get("url") not in seen]
+        if found:
+            searched = (searched + " + web") if searched else "web"
 
     # Advice already given is re-checked against what was just said: nobody
     # should keep following a dose that today's news has made unsafe.
@@ -437,6 +450,24 @@ def retrieve_steps(turn: Turn, plan: Plan, trace: Trace, *, with_references: boo
                withdrawn=len(ctx.withdrawn), references=ctx.references is not None,
                tools=[c["tool"] for c in (ctx.planned or {}).get("calls", [])] or None)
     return ctx
+
+
+def web_connector(text: str, trace: Trace):
+    """Search the web for this question, for the web search connector.
+    A generator, so the page shows "Searching the web…" while it runs;
+    returns the sources."""
+    shown = {"tool": "web_search", "doing": "Searching the web",
+             "agent": None, "agent_name": None, "agent_title": None}
+    yield "tool", {"stage": "start", **shown}
+    began = time.perf_counter()
+    try:
+        found = gather_sources(text)
+    except Exception:                             # the network, a slow site
+        found = []
+    ms = int((time.perf_counter() - began) * 1000)
+    trace.step("connector", connector="web", sources=len(found), ms=ms)
+    yield "tool", {"stage": "done", **shown, "ok": bool(found), "ms": ms}
+    return found
 
 
 def retrieve(turn: Turn, plan: Plan, trace: Trace, *, with_references: bool) -> Context:

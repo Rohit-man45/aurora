@@ -136,6 +136,13 @@ CREATE TABLE IF NOT EXISTS quota_usage (
 CREATE INDEX IF NOT EXISTS idx_history_session
     ON conversation_history(session_id, id);
 
+/* Connectors the person has switched on or off, e.g. web search. */
+CREATE TABLE IF NOT EXISTS connectors (
+    id          TEXT PRIMARY KEY,
+    enabled     INTEGER NOT NULL DEFAULT 0,
+    updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 /* Things Aurora follows up on by herself. `pending` is a check-in that has
    been written but not yet shown; every_minutes = 0 means run once. */
 CREATE TABLE IF NOT EXISTS goals (

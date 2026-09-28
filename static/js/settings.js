@@ -164,6 +164,15 @@ function buildSettings() {
     prefs.devDetails = v; savePrefs(); applyPrefs();
   }));
 
+  // ── Connectors ────────────────────────────────────────────────────────
+  const gc = group("CONNECTORS");
+  gc.appendChild(toggleRow("Web search", ICONS.globe, state.webOn, (v) => setConnector("web", v)));
+  const note = document.createElement("div");
+  note.className = "set-note";
+  note.textContent = "Searches " + (state.webEngine || "the web") + " for every question and "
+    + "cites what it finds. No account needed.";
+  gc.appendChild(note);
+
   // ── Memory ────────────────────────────────────────────────────────────
   const gm = group("MEMORY & DATA");
   gm.appendChild(pickRow("Reminders & memory", ICONS.brain, "", () => {

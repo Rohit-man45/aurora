@@ -69,6 +69,7 @@ new ResizeObserver(() => Viz.resize()).observe($("viz"));
 
 // ── Load what the page shows, unless Aurora needs its access key first ───
 function loadEverything() {
+  loadConnectors();
   loadExperts();
   loadModels();
   loadHealth();

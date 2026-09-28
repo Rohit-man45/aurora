@@ -91,7 +91,7 @@ def test_a_failed_model_falls_back_to_the_next(monkeypatch):
 
 def test_the_trace_is_json_serialisable():
     out = agent.respond(agent.perceive(
-        {"text": "play beautiful now by zedd", "session_id": "t-json"}))
+        {"text": "remind me to stretch in 20 minutes", "session_id": "t-json"}))
     json.dumps(out["trace"])                 # must not raise
     assert agent.recent_traces(1)[0]["steps"]
 

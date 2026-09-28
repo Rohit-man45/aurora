@@ -30,6 +30,10 @@ class ChatUpload(ChatRequest):
     file: UploadFile
 
 
+class ConnectorUpdate(BaseModel):
+    enabled: bool
+
+
 class LoginRequest(BaseModel):
     key: str
 

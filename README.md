@@ -32,6 +32,7 @@ cp .env.example .env          # add one free API key
 | **Voice both ways** | Web Speech in, neural TTS out, streamed so the first sentence is spoken while the rest is still being written. |
 | **Follows up by itself** | "Check in with me every Sunday about my sleep" becomes a goal. A scheduler inside the server runs it when the time comes — through the same agent loop, with tools and memory — and the check-in is waiting in the page, picking up what you said last time. |
 | **Checks its own answers** | A reply built on sources or tool results is checked against them before it counts as done. A number that is not in your report, or "here is your meme" when none was made, is corrected out loud. |
+| **Connectors** | Switch on **Web search** (the + menu or Settings) and every question is searched and cited, with no account needed: DuckDuckGo and Wikipedia, or Brave/Tavily when a key is set. Built so more connectors are one entry each. |
 | **Tool use, decided by the model** | Fifteen tools as JSON schemas; the model picks them, reads the results and decides again, up to four steps. "Play X and remind me to stretch" is two tools in an order nobody hard-coded. |
 | **Makes things, not just answers** | Ask for a PDF, a Word file, a meme, a square crop for a profile picture — Quill and Iris make it, and the reply carries a download card. Nothing leaves the machine. |
 | **Agents that consult each other** | Each specialist carries its own tools and its own model chain, and can put a question to another mid-turn: ask Vita about a fever *and* protein, and Forge answers the protein half. |
@@ -191,6 +192,7 @@ symptom) that six months of reading the code had not surfaced.
 aurora/
   config.py       settings, quotas
   access.py       the optional access key for a public deployment
+  connectors.py   outside services you switch on (web search, for now)
   scheduler.py    Aurora's own clock: runs due goals once a minute, inside the server
   critic.py       the self-check on grounded replies
   db/             all the SQL: one small file per table (sessions, rules,
@@ -209,8 +211,8 @@ aurora/
                   vision · documents · standing advice · handover
   schemas.py      a Pydantic model for every request body
   api/            one small router per feature: chat · speech · vision · player ·
-                  files · library · reminders · goals · standing · sessions ·
-                  memory · learning · system
+                  files · library · reminders · goals · connectors · standing ·
+                  sessions · memory · learning · system
   app.py          create_app()
 static/
   index.html      the page: sidebar, top bar, conversation, composer
@@ -218,9 +220,9 @@ static/
   tailwind.css    utility classes, compiled once (nothing is fetched from a CDN)
   js/             one plain script per feature, loaded in order:
                   core · visualizer · audio · telemetry · chat · settings ·
-                  sidebar · speech · viewer · space · studio · voice · camera ·
-                  controls · main
-tests/            199 tests, no network, ~2s
+                  sidebar · connectors · speech · viewer · space · studio ·
+                  voice · camera · controls · main
+tests/            205 tests, no network, ~2s
 evals/            83 scored decisions: routing, dispatch, grounding, time, schedules, tools
 ```
 
@@ -235,7 +237,7 @@ cycles, which is what makes it possible to read any one file on its own.
 ```bash
 ./run.sh                             # macOS / Linux
 run.bat                              # Windows
-.venv/bin/python -m pytest -q        # 199 tests, offline, ~2s
+.venv/bin/python -m pytest -q        # 205 tests, offline, ~2s
 .venv/bin/python -m evals.run        # the scorecard, offline
 .venv/bin/python -m evals.run --live # …including the planner's tool choices
 ```
@@ -308,7 +310,8 @@ or read your conversations. Every response also carries `nosniff`,
 The page works like other chat apps. Type in the box, or tap the microphone
 and talk; Aurora answers out loud (the status above the box, or Esc, stops
 her). The **+** button uploads a file, takes a photo, opens the image studio,
-or saves a document to your library. Your chats are in the sidebar, grouped
+saves a document to your library, or switches **Web search** on, so that
+every question is searched on the web and the answer cites what it found. Your chats are in the sidebar, grouped
 by day; **Reminders & memory** holds reminders, follow-ups, your library,
 standing advice, and what Aurora remembers and has learned. Settings has a
 **Show technical details** switch that puts tokens, latency and requests

@@ -8,6 +8,7 @@ One file per table (or pair of tables that belong together):
     db.documents   the document library, split into passages
     db.reminders   reminders
     db.goals       what Aurora follows up on by herself
+    db.connectors  which connectors are switched on
     db.standing    standing advice
     db.quota       requests per model per day
 
@@ -15,9 +16,10 @@ Everything else calls these by name — db.reminders.add(...),
 db.memories.live(expert) — and never writes SQL itself.
 """
 
-from aurora.db import documents, goals, memories, quota, reminders, rules, sessions, standing
+from aurora.db import (connectors, documents, goals, memories, quota, reminders, rules, sessions,
+                       standing)
 from aurora.db.core import close
 from aurora.db.schema import init_db
 
-__all__ = ["documents", "goals", "memories", "quota", "reminders", "rules", "sessions", "standing",
+__all__ = ["connectors", "documents", "goals", "memories", "quota", "reminders", "rules", "sessions", "standing",
            "init_db", "close"]
