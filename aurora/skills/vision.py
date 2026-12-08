@@ -166,27 +166,6 @@ def _img_bytes(img: Any, quality: int = 92) -> bytes:
     return buf.getvalue()
 
 
-def _tiles(img: Any, overlap: float = 0.25) -> List[Tuple[Tuple[float, float, float, float], Any]]:
-    """Overlapping quadrants. A small object that occupied 30 pixels in the
-    full frame occupies twice that inside a quadrant, which is the difference
-    between the model seeing it and guessing."""
-    w, h = img.size
-    spans = [
-        (0.0, 0.0, 0.5 + overlap / 2, 0.5 + overlap / 2),
-        (0.5 - overlap / 2, 0.0, 1.0, 0.5 + overlap / 2),
-        (0.0, 0.5 - overlap / 2, 0.5 + overlap / 2, 1.0),
-        (0.5 - overlap / 2, 0.5 - overlap / 2, 1.0, 1.0),
-        (0.25, 0.25, 0.75, 0.75),                       # centre, often the subject
-    ]
-    out = []
-    for (a, b, cc, d) in spans:
-        box = (int(a * w), int(b * h), int(cc * w), int(d * h))
-        if box[2] - box[0] < 32 or box[3] - box[1] < 32:
-            continue
-        out.append(((a, b, cc, d), img.crop(box)))
-    return out
-
-
 GRID_PROMPT = (
     "The image has a labelled grid drawn over it. Which grid cells contain "
     "this: {target}\n\n"

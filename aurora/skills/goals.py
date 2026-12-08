@@ -139,7 +139,7 @@ def stamp(t: dt.datetime) -> str:
 
 
 def goal_add(task: str, when: str = "", expert: str = "", session_id: str = "",
-             now: Optional[dt.datetime] = None) -> Dict[str, Any]:
+             now: Optional[dt.datetime] = None, user_id: Optional[int] = None) -> Dict[str, Any]:
     """Keep a goal. `task` is the person's words for what to do; `when` their
     words for the schedule (the task itself is tried if `when` has none)."""
     task = (task or "").strip()
@@ -151,24 +151,24 @@ def goal_add(task: str, when: str = "", expert: str = "", session_id: str = "",
                                      "evening', 'every morning' or 'in three days'."}
     if 0 < schedule["every_minutes"] < MIN_EVERY_MINUTES:
         return {"ok": False, "note": "At most once an hour."}
-    if db.goals.count_active() >= MAX_ACTIVE:
+    if db.goals.count_active(user_id=user_id) >= MAX_ACTIVE:
         return {"ok": False, "note": f"There are already {MAX_ACTIVE} follow-ups. "
                                      "Stop one in the sidebar first."}
     # Asked of the all-rounder in a conversation a specialist has been
     # handling, the follow-up is the specialist's.
     expert = expert_or_default(expert)
     if expert == DEFAULT_EXPERT and session_id:
-        expert = db.sessions.main_expert(session_id) or expert
+        expert = db.sessions.main_expert(session_id, user_id=user_id) or expert
     first = stamp(schedule["first_run"])
     goal_id = db.goals.add(task[:300], schedule["spoken"], schedule["every_minutes"], first,
-                           expert, session_id or "")
+                           expert, session_id or "", user_id=user_id)
     return {"ok": True, "id": goal_id, "task": task[:300], "schedule": schedule["spoken"],
             "first": say_when(first, now), "next_run_at": first}
 
 
-def goal_list() -> List[Dict[str, Any]]:
+def goal_list(user_id: Optional[int] = None) -> List[Dict[str, Any]]:
     """Active goals, soonest first, with when each runs next in words."""
-    goals = db.goals.active()
+    goals = db.goals.active(user_id=user_id)
     for goal in goals:
         goal["next"] = say_when(goal["next_run_at"])
     return goals

@@ -27,17 +27,18 @@ CONSOLIDATE_AFTER = 3          # unconsumed signals before a review is triggered
 RULE_FLOOR = 0.18              # below this a rule is retired
 
 
-def fetch_rules(expert: Optional[str] = None, active_only: bool = False) -> List[Dict[str, Any]]:
+def fetch_rules(expert: Optional[str] = None, active_only: bool = False,
+                user_id: Optional[int] = None) -> List[Dict[str, Any]]:
     """Rules for one expert (or every rule when expert is None). With
     active_only, just the strongest few that go into the prompt.
 
     Each specialist keeps its own rules: a correction taught to the fitness
     coach should not change how the health expert talks."""
     if expert is None:
-        return db.rules.all_rules()
+        return db.rules.all_rules(user_id=user_id)
     if active_only:
-        return db.rules.strongest(expert, RULE_FLOOR, ACTIVE_RULE_LIMIT)
-    return db.rules.for_expert(expert)
+        return db.rules.strongest(expert, RULE_FLOOR, ACTIVE_RULE_LIMIT, user_id=user_id)
+    return db.rules.for_expert(expert, user_id=user_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -92,8 +93,8 @@ def detect_signal(user_text: str, prev_user: str, prev_ai: str) -> Optional[Tupl
 
 
 def record_signal(session_id: str, expert: str, kind: str, weight: float,
-                  user_text: str, ai_text: str) -> None:
-    db.rules.add_signal(session_id, expert, kind, weight, user_text, ai_text)
+                  user_text: str, ai_text: str, user_id: Optional[int] = None) -> None:
+    db.rules.add_signal(session_id, expert, kind, weight, user_text, ai_text, user_id=user_id)
 
 
 def reinforce(expert: str, rule_ids: List[int], positive: bool, weight: float = 1.0) -> None:
@@ -107,22 +108,23 @@ def mark_used(rule_ids: List[int]) -> None:
     db.rules.mark_used(rule_ids)
 
 
-def open_signals(expert: str) -> List[Dict[str, Any]]:
-    return db.rules.open_signals(expert)
+def open_signals(expert: str, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    return db.rules.open_signals(expert, user_id=user_id)
 
 
 def consume_signals(ids: List[int]) -> None:
     db.rules.consume_signals(ids)
 
 
-def replace_rules(expert: str, rules: List[Dict[str, Any]]) -> int:
+def replace_rules(expert: str, rules: List[Dict[str, Any]], user_id: Optional[int] = None) -> int:
     """Swap in a reviewed rulebook (at most a few more than the active limit)."""
-    return db.rules.replace_for_expert(expert, rules, limit=ACTIVE_RULE_LIMIT + 4)
+    return db.rules.replace_for_expert(expert, rules, limit=ACTIVE_RULE_LIMIT + 4, user_id=user_id)
 
 
-def insert_rule(category: str, rule_text: str, expert: str = DEFAULT_EXPERT) -> int:
-    return db.rules.add(category, rule_text, expert)
+def insert_rule(category: str, rule_text: str, expert: str = DEFAULT_EXPERT,
+                user_id: Optional[int] = None) -> int:
+    return db.rules.add(category, rule_text, expert, user_id=user_id)
 
 
-def delete_rule(rule_id: int) -> int:
-    return db.rules.delete(rule_id)
+def delete_rule(rule_id: int, user_id: Optional[int] = None) -> int:
+    return db.rules.delete(rule_id, user_id=user_id)

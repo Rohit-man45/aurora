@@ -84,11 +84,15 @@ def run_now(goal_id: int) -> Optional[Dict[str, Any]]:
 async def run_forever() -> None:
     """The tick. Goal runs call models, so they happen in a worker thread and
     never block the server."""
+    ticks = 0
     while True:
         try:
             ran = await asyncio.to_thread(run_due)
             if ran:
                 print(f"[aurora] scheduler ran {ran} goal{'s' if ran != 1 else ''}", flush=True)
+            ticks += 1
+            if ticks % 60 == 0:
+                await asyncio.to_thread(db.users.purge_expired_auth_rows)
         except Exception as exc:
             print(f"[aurora] scheduler: {type(exc).__name__}: {exc}", flush=True)
         await asyncio.sleep(TICK_SECONDS)

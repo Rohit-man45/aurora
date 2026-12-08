@@ -67,14 +67,15 @@ a dose or a test result. Plain text only: no markdown, no asterisks, no bullet
 characters. Write it for the reader, not for the person's reassurance."""
 
 
-def session_expert(session_id: str) -> Optional[str]:
+def session_expert(session_id: str, user_id: Optional[int] = None) -> Optional[str]:
     """The expert who handled most of this session."""
-    return db.sessions.main_expert(session_id)
+    return db.sessions.main_expert(session_id, user_id=user_id)
 
 
-def handover_note(session_id: str, expert: Optional[str] = None) -> Dict[str, Any]:
+def handover_note(session_id: str, expert: Optional[str] = None,
+                  user_id: Optional[int] = None) -> Dict[str, Any]:
     """A summary of one conversation, written to be handed to a professional."""
-    rows = db.sessions.history(session_id, 80)
+    rows = db.sessions.history(session_id, 80, user_id=user_id)
     if not rows:
         raise HTTPException(status_code=404,
                             detail="Nothing in that conversation to summarise yet.")
@@ -89,7 +90,7 @@ def handover_note(session_id: str, expert: Optional[str] = None) -> Dict[str, An
     # fetch_history does not select the expert column, so it is read directly
     # — and the note belongs to whoever handled most of the conversation, not
     # whoever happened to answer last.
-    eid = expert_or_default(expert or session_expert(session_id))
+    eid = expert_or_default(expert or session_expert(session_id, user_id=user_id))
     target, kind = HANDOVER_TARGET.get(eid, HANDOVER_TARGET["allrounder"])
     transcript = "\n".join(
         f"{'THEM' if r['role'] == 'user' else 'YOU'}: {(r['content'] or '').strip()[:900]}"

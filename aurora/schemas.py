@@ -23,6 +23,8 @@ class ChatRequest(BaseModel):
     model: Optional[str] = None           # only sent when the user locks a model
     image_base64: Optional[str] = None    # a camera frame or a pasted picture
     auto_route: bool = True
+    think: bool = False
+    effort: Optional[Literal["fast", "medium", "deep"]] = None
 
 
 class ChatUpload(ChatRequest):
@@ -32,6 +34,58 @@ class ChatUpload(ChatRequest):
 
 class ConnectorUpdate(BaseModel):
     enabled: bool
+
+
+class RegisterRequest(BaseModel):
+    email: str
+    password: str
+    name: str = ""
+
+
+class AuthLoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class EmailCodeRequest(BaseModel):
+    identifier: str = ""
+    email: str = ""
+
+    def target(self) -> str:
+        return (self.identifier or self.email or "").strip()
+
+
+class EmailVerifyRequest(BaseModel):
+    identifier: str = ""
+    email: str = ""
+    code: str
+
+    def target(self) -> str:
+        return (self.identifier or self.email or "").strip()
+
+
+class OnboardingRequest(BaseModel):
+    name: str
+    focus: str = ""
+    theme: Optional[Literal["dark", "light", "system"]] = None
+    effort: Optional[Literal["fast", "medium", "deep"]] = None
+    tts: Optional[bool] = None
+    link_youtube_email: str = ""
+    link_spotify_email: str = ""
+
+
+class ProfileUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    focus: Optional[str] = None
+    theme: Optional[Literal["dark", "light", "system"]] = None
+    effort: Optional[Literal["fast", "medium", "deep"]] = None
+    tts: Optional[bool] = None
+    avatar_hue: Optional[Literal["aurora", "ocean", "violet", "emerald", "amber", "rose"]] = None
+
+
+class MediaConnectRequest(BaseModel):
+    email: str = ""
+    account_name: str = ""
 
 
 class LoginRequest(BaseModel):

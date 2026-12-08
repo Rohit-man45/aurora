@@ -25,26 +25,50 @@ function setVoiceReplies(on) {
   toast(on ? "Replies will be read aloud" : "Replies will not be read aloud", 1600);
 }
 
-// ── Camera: "+" → Take a photo opens it; the shutter asks about the frame ─
+// ── Camera: "+" → Take a photo opens it; clicking again or shutter snaps ─
 async function takePhoto() {
   await unlock();
-  if (!Camera.isOpen()) await Camera.open();
+  if (!Camera.isOpen()) {
+    await Camera.open();
+  } else {
+    sendCameraFrame();
+  }
 }
 
+let lastShotAt = 0;
 function sendCameraFrame() {
+  const now = Date.now();
+  if (now - lastShotAt < 800) return;
+  lastShotAt = now;
   const shot = Camera.capture();
   if (!shot.ok) { toast(shot.why, 3200); return; }
-  state.pendingImage = shot.base64;
   const typed = $("typeInput").value.trim();
-  $("typeInput").value = "";
-  resizeComposer();
-  sendMessage(typed || "What do you see in this photo?");
+  if (typed) {
+    state.pendingImage = shot.base64;
+    $("typeInput").value = "";
+    resizeComposer();
+    sendMessage(typed);
+  } else {
+    attachImage(shot.base64, "Camera photo");
+    toast("Photo attached — ask Aurora about it or press Send.", 2400);
+  }
+}
+
+function attachImage(base64OrUrl, name) {
+  if (!base64OrUrl) return;
+  exitVoiceMode(true);
+  state.pendingImage = base64OrUrl;
+  const src = base64OrUrl.startsWith("data:") ? base64OrUrl : ("data:image/jpeg;base64," + base64OrUrl);
+  Vessel.show(name || "Photo", "Image attached", src);
+  $("typeInput").placeholder = "Ask about this photo…";
+  $("typeInput").focus();
+  updateSend();
 }
 
 // ── Files: "+" → Upload a file, or drop one anywhere ─────────────────────
 function attachFile(file) {
   if (!file) return;
-  ignite();
+  exitVoiceMode(true);
   state.pendingFile = file;
   const kb = file.size < 1024 * 1024
     ? Math.max(1, Math.round(file.size / 1024)) + " KB"
@@ -57,6 +81,7 @@ function attachFile(file) {
 
 function clearAttachment() {
   state.pendingFile = null;
+  state.pendingImage = null;
   Vessel.hide();
   $("typeInput").placeholder = "Message Aurora";
   updateSend();
@@ -92,7 +117,12 @@ function resizeComposer() {
 }
 
 function updateSend() {
-  const ready = !!($("typeInput").value.trim() || state.pendingFile || state.pendingImage);
+  const ready = !!(
+    $("typeInput").value.trim() ||
+    state.pendingFile ||
+    state.pendingImage ||
+    (typeof Speech !== "undefined" && Speech.hasUtterance && Speech.hasUtterance())
+  );
   $("sendBtn").disabled = !ready;
 }
 
@@ -108,10 +138,16 @@ $("typeInput").addEventListener("keydown", (e) => {
 
 $("typeForm").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (typeof isAuthenticated === "function" && !isAuthenticated()) return;
   await unlock();
+  if (typeof Speech !== "undefined" && Speech.hasUtterance && Speech.hasUtterance()) {
+    Speech.commitNow();
+    return;
+  }
   const input = $("typeInput");
   const text = input.value.trim();
   if (!text && !state.pendingImage && !state.pendingFile) return;
+  exitVoiceMode(true);
   input.value = "";
   input.placeholder = "Message Aurora";
   resizeComposer();
@@ -136,10 +172,33 @@ $("plusBtn").addEventListener("click", (e) => { e.stopPropagation(); toggleMenu(
 $("chatMenuBtn").addEventListener("click", (e) => { e.stopPropagation(); toggleMenu("chatMenu", "chatMenuBtn"); });
 document.addEventListener("click", closeMenus);
 
+function triggerMediaPrompt(kind) {
+  exitVoiceMode(true);
+  const isMusic = kind === "music";
+  // Hint via Aurora's glowing palette wave
+  if (typeof Viz !== "undefined" && Viz.setPalette) {
+    Viz.setPalette(isMusic
+      ? ["95,230,192", "125,211,252", "196,181,253", "250,190,115"]
+      : ["245,108,124", "196,181,253", "125,211,252", "95,230,192"]);
+  }
+  const msg = isMusic
+    ? "Which song or artist would you like to play, or what would you like to know about music?"
+    : "What video would you like to watch on YouTube, or what would you like to know about it?";
+  if (typeof renderAI === "function") renderAI(msg, "", null);
+  if (state.ttsEnabled && typeof speak === "function") speak(msg);
+  const input = $("typeInput");
+  if (input) {
+    input.placeholder = isMusic ? "Play a song or ask about music…" : "Watch or ask about a YouTube video…";
+    input.focus();
+  }
+}
+
 const PLUS_ACTIONS = {
   file:    async () => { await unlock(); $("fileInput").click(); },
   camera:  takePhoto,
   studio:  () => Studio.open(),
+  music:   () => triggerMediaPrompt("music"),
+  video:   () => triggerMediaPrompt("video"),
   library: () => $("libFile").click(),
   web:     () => setConnector("web", !state.webOn),
 };
@@ -167,23 +226,32 @@ $("chatMenu").addEventListener("click", (e) => {
   CHAT_ACTIONS[b.dataset.act]();
 });
 
+["pointerdown", "mousedown", "touchstart"].forEach((evt) => {
+  $("pipShot").addEventListener(evt, (e) => { e.stopPropagation(); }, { passive: false });
+  $("pipClose").addEventListener(evt, (e) => { e.stopPropagation(); }, { passive: false });
+});
 $("pipShot").addEventListener("click", (e) => { e.stopPropagation(); sendCameraFrame(); });
 $("pipClose").addEventListener("click", (e) => { e.stopPropagation(); Camera.close(); });
 
 // ── Suggestions on the empty screen ─────────────────────────────────────
 $("emptyState").addEventListener("click", async (e) => {
+  if (typeof isAuthenticated === "function" && !isAuthenticated()) return;
   const b = e.target.closest("button");
   if (!b) return;
   await unlock();
+  exitVoiceMode(true);
   if (b.dataset.act === "file") $("fileInput").click();
   else sendMessage(b.dataset.say);
 });
 
 function paintGreeting() {
   const h = new Date().getHours();
-  $("greeting").textContent = h < 5 ? "Still up? How can I help?"
-    : h < 12 ? "Good morning. How can I help?"
-    : h < 18 ? "Good afternoon. How can I help?" : "Good evening. How can I help?";
+  const base = h < 5 ? "Still up?" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+  const who = state.user && state.user.name ? state.user.name.trim() : "";
+  const lead = h < 5
+    ? (who ? ("Still up, " + who + "? How can I help?") : "Still up? How can I help?")
+    : (who ? (base + ", " + who + ". How can I help?") : (base + ". How can I help?"));
+  $("greeting").textContent = lead;
 }
 
 /* Cut Aurora off mid-sentence: the status pill, the mic, Escape, or the
@@ -206,19 +274,43 @@ function isSpeaking() {
 }
 
 async function toggleListening() {
-  if (stopSpeaking("Stopped")) return;
+  if (typeof isAuthenticated === "function" && !isAuthenticated()) {
+    try { Speech.stop(); Audio.stopMic(); } catch (_) {}
+    toast("Sign in first to use voice.", 1800);
+    return;
+  }
+  const wasSpeaking = isSpeaking();
+  if (wasSpeaking) stopSpeaking();
   await unlock();
-  if (Speech.isListening()) { Speech.stop(); Audio.stopMic(); setStatus("IDLE"); toast("Microphone off", 1500); }
-  else await startVoice();
+  if (Speech.isListening() && !wasSpeaking) {
+    if (typeof Speech.hasUtterance === "function" && Speech.hasUtterance()) {
+      Speech.commitNow();
+    } else {
+      Speech.stop();
+      Audio.stopMic();
+      setStatus("IDLE");
+      toast("Microphone off", 1500);
+    }
+  } else {
+    enterVoiceMode();
+    await startVoice(true);
+  }
   paintMic();
 }
 
 $("micBtn").addEventListener("click", toggleListening);
+if ($("voiceMicBtn")) $("voiceMicBtn").addEventListener("click", toggleListening);
+if ($("chatCornerBtn")) $("chatCornerBtn").addEventListener("click", () => {
+  exitVoiceMode(true);
+  const input = $("typeInput");
+  if (input) input.focus();
+});
 $("statusChip").addEventListener("click", () => {
   if (!stopSpeaking("Stopped") && Speech.isListening()) toggleListening();
 });
 
 document.addEventListener("keydown", (e) => {
+  if (typeof isAuthenticated === "function" && !isAuthenticated()) return;
   const typing = /^(INPUT|TEXTAREA)$/.test((e.target && e.target.tagName) || "")
     || (e.target && e.target.isContentEditable);
   if (e.key === "Escape") { closeMenus(); if (!Studio.isOpen()) stopSpeaking("Stopped"); return; }

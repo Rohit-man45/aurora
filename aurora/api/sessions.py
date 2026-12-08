@@ -5,9 +5,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
-from aurora import db
+from aurora import accounts, db
 from aurora.learning import fetch_rules
 from aurora.schemas import SummaryRequest
 from aurora.skills.handover import handover_note
@@ -16,40 +16,45 @@ router = APIRouter(tags=["sessions"])
 
 
 @router.get("/api/sessions")
-def list_sessions(limit: int = 100) -> List[Dict[str, Any]]:
-    return db.sessions.list_all(max(1, min(limit, 500)))
+def list_sessions(request: Request, limit: int = 100) -> List[Dict[str, Any]]:
+    uid = accounts.current_user_id(request)
+    return db.sessions.list_all(max(1, min(limit, 500)), user_id=uid)
 
 
 @router.get("/api/sessions/{session_id}")
-def get_session(session_id: str) -> Dict[str, Any]:
-    meta = db.sessions.get(session_id)
-    turns = db.sessions.turns(session_id)
+def get_session(session_id: str, request: Request) -> Dict[str, Any]:
+    uid = accounts.current_user_id(request)
+    meta = db.sessions.get(session_id, user_id=uid)
+    turns = db.sessions.turns(session_id, user_id=uid)
     if meta is None and not turns:
         raise HTTPException(status_code=404, detail="No such session.")
     return {"session": meta or {"session_id": session_id, "title": "Session"},
             "messages": turns,
-            "rules": fetch_rules()}
+            "rules": fetch_rules(user_id=uid)}
 
 
 @router.delete("/api/sessions/{session_id}")
-def delete_session(session_id: str) -> Dict[str, Any]:
-    if db.sessions.delete(session_id) == 0:
+def delete_session(session_id: str, request: Request) -> Dict[str, Any]:
+    uid = accounts.current_user_id(request)
+    if db.sessions.delete(session_id, user_id=uid) == 0:
         raise HTTPException(status_code=404, detail="No such session.")
     return {"status": "deleted", "session_id": session_id}
 
 
 @router.delete("/api/sessions")
-def clear_sessions() -> Dict[str, Any]:
-    return {"status": "cleared", "removed": db.sessions.delete_all()}
+def clear_sessions(request: Request) -> Dict[str, Any]:
+    uid = accounts.current_user_id(request)
+    return {"status": "cleared", "removed": db.sessions.delete_all(user_id=uid)}
 
 
 @router.get("/api/history")
-def get_history(session_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+def get_history(request: Request, session_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
     """Recent turns, for one session or across all of them, oldest first."""
+    uid = accounts.current_user_id(request)
     limit = max(1, min(limit, 500))
     if session_id:
-        return db.sessions.history(session_id, limit)
-    return db.sessions.recent_turns(limit)
+        return db.sessions.history(session_id, limit, user_id=uid)
+    return db.sessions.recent_turns(limit, user_id=uid)
 
 
 def snippet(text: str, query: str) -> str:
@@ -60,16 +65,17 @@ def snippet(text: str, query: str) -> str:
 
 
 @router.get("/api/search")
-def search(q: str = "", limit: int = 20) -> Dict[str, Any]:
+def search(request: Request, q: str = "", limit: int = 20) -> Dict[str, Any]:
     """Find past conversations by a word or phrase in them, one hit per
     conversation. A plain LIKE search: people remember the words they used."""
+    uid = accounts.current_user_id(request)
     query = q.strip()
     if len(query) < 2:
         return {"query": query, "hits": [], "count": 0}
     limit = max(1, min(limit, 60))
 
     hits: Dict[str, Dict[str, Any]] = {}
-    for turn in db.sessions.search(query, limit * 3):
+    for turn in db.sessions.search(query, limit * 3, user_id=uid):
         sid = turn["session_id"]
         if sid in hits:
             hits[sid]["matches"] += 1
@@ -83,8 +89,9 @@ def search(q: str = "", limit: int = 20) -> Dict[str, Any]:
 
 
 @router.post("/api/summary")
-def summary(req: SummaryRequest) -> Dict[str, Any]:
+def summary(req: SummaryRequest, request: Request) -> Dict[str, Any]:
     """A handover note for the session, written for a professional to read."""
+    uid = accounts.current_user_id(request)
     if not req.session_id.strip():
         raise HTTPException(status_code=400, detail="session_id is required.")
-    return handover_note(req.session_id.strip(), req.expert)
+    return handover_note(req.session_id.strip(), req.expert, user_id=uid)

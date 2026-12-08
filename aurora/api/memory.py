@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
-from aurora import db
+from aurora import accounts, db
 from aurora.llm import EMBED_MODEL
 from aurora.memory import remember
 from aurora.router import expert_or_default
@@ -16,32 +16,36 @@ router = APIRouter(tags=["memory"])
 
 
 @router.get("/api/memory")
-def list_memories(expert: Optional[str] = None) -> Dict[str, Any]:
+def list_memories(request: Request, expert: Optional[str] = None) -> Dict[str, Any]:
+    uid = accounts.current_user_id(request)
     eid = expert_or_default(expert) if expert else None
     memories = [{**m, "confidence": round(float(m["confidence"] or 0), 3),
                  "active": m["superseded_by"] is None}
-                for m in db.memories.list_for(eid)]
+                for m in db.memories.list_for(eid, user_id=uid)]
     return {"expert": eid, "embedding_model": EMBED_MODEL, "memories": memories}
 
 
 @router.post("/api/memory")
-def add_memory(req: MemoryRequest) -> Dict[str, Any]:
+def add_memory(req: MemoryRequest, request: Request) -> Dict[str, Any]:
+    uid = accounts.current_user_id(request)
     text = req.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="text must not be empty.")
     eid = expert_or_default(req.expert)
-    memory_id = remember(eid, req.kind, text, source="user")
+    memory_id = remember(eid, req.kind, text, source="user", user_id=uid)
     return {"status": "stored", "id": memory_id, "expert": eid}
 
 
 @router.delete("/api/memory/{memory_id}")
-def delete_memory(memory_id: int) -> Dict[str, Any]:
-    if db.memories.delete(memory_id) == 0:
+def delete_memory(memory_id: int, request: Request) -> Dict[str, Any]:
+    uid = accounts.current_user_id(request)
+    if db.memories.delete(memory_id, user_id=uid) == 0:
         raise HTTPException(status_code=404, detail=f"No memory with id {memory_id}.")
     return {"status": "deleted", "id": memory_id}
 
 
 @router.delete("/api/memory")
-def clear_memories(expert: Optional[str] = None) -> Dict[str, Any]:
-    removed = db.memories.delete_all(expert_or_default(expert) if expert else None)
+def clear_memories(request: Request, expert: Optional[str] = None) -> Dict[str, Any]:
+    uid = accounts.current_user_id(request)
+    removed = db.memories.delete_all(expert_or_default(expert) if expert else None, user_id=uid)
     return {"status": "cleared", "removed": removed}

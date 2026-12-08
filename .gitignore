@@ -2,7 +2,11 @@
 __pycache__/
 *.pyc
 .env
+.aurora_secret
 agent_memory.db
+*.db-wal
+*.db-shm
+otp_codes.txt
 *.bak
 backend.py.bak
 .DS_Store

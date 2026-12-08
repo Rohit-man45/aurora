@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import hmac
 import os
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from aurora import __version__, access
+from aurora import __version__, access, accounts
 from aurora.api import mount
 from aurora.config import DB_PATH, DEFAULT_MODEL, STATIC_DIR
 from aurora import db, scheduler
@@ -26,6 +27,10 @@ from aurora.voice import tts_engine
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init_db()
+    try:
+        db.users.purge_expired_auth_rows()
+    except Exception:
+        pass
     def masked(env: str) -> str:
         val = os.getenv(env, "").strip()
         if not val:
@@ -57,6 +62,19 @@ async def lifespan(_: FastAPI):
     yield
     if clock:
         clock.cancel()
+    for mod_name, attr in (
+        ("aurora.skills.web", "_HTTP_POOL"),
+        ("aurora.skills.media", "_MEDIA_HTTP"),
+        ("aurora.skills.references", "_REF_HTTP"),
+    ):
+        try:
+            mod = __import__(mod_name, fromlist=[attr])
+            pool = getattr(mod, attr, None)
+            if pool is not None:
+                pool.close()
+                setattr(mod, attr, None)
+        except Exception:
+            pass
     db.close()
 
 
@@ -65,23 +83,71 @@ def create_app() -> FastAPI:
     mount is greedy, so anything registered below it would never be reached."""
     app = FastAPI(title="Aurora Multimodal Companion",
                   version=__version__, lifespan=lifespan)
+    cors_origins = [
+        o.strip() for o in os.getenv("AURORA_CORS_ORIGINS", "").split(",") if o.strip()
+    ]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
-        allow_methods=["*"],
+        allow_origins=cors_origins,
+        allow_origin_regex=None if cors_origins else r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+        allow_credentials=bool(cors_origins),
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
 
+    OPEN_WHEN_ACCOUNTS_EXIST = {
+        "/api/health",
+        "/api/login",
+        "/api/auth/me",
+        "/api/auth/request-code",
+        "/api/auth/verify-code",
+        "/api/auth/register",
+        "/api/auth/login",
+        "/api/auth/logout",
+    }
+    CSRF_EXEMPT_MUTATIONS = {
+        "/api/login",
+        "/api/auth/request-code",
+        "/api/auth/verify-code",
+        "/api/auth/register",
+        "/api/auth/login",
+    }
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        """The access key (when one is set), and a few safe-by-default headers."""
+        """Access key (when set), account auth gate (when accounts exist), CSRF, and safe headers."""
         if not access.allowed(request):
             return JSONResponse({"detail": "Aurora is private. Enter the access key."}, status_code=401)
+        path = request.url.path
+        auth_ctx = accounts.current_auth(request) if path.startswith("/api/") else None
+        if (
+            path.startswith("/api/")
+            and path not in OPEN_WHEN_ACCOUNTS_EXIST
+            and not path.startswith("/api/auth/oauth/")
+            and not path.endswith("/oauth/callback")
+            and db.users.count_users() > 0
+            and not auth_ctx
+        ):
+            return JSONResponse({"detail": "Sign in to continue."}, status_code=401)
+        if (
+            auth_ctx
+            and request.method in ("POST", "PUT", "PATCH", "DELETE")
+            and path.startswith("/api/")
+            and path not in CSRF_EXEMPT_MUTATIONS
+            and not path.startswith("/api/auth/oauth/")
+        ):
+            _, sess = auth_ctx
+            sent = (request.headers.get(accounts.CSRF_HEADER) or "").strip()
+            if not sent or not hmac.compare_digest(sent.encode("utf-8"), sess["csrf_token"].encode("utf-8")):
+                return JSONResponse({"detail": "Invalid or missing CSRF token."}, status_code=403)
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        if request.url.path.endswith((".js", ".css", ".html")) or request.url.path == "/":
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
         return response
 
     mount(app)

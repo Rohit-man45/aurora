@@ -25,6 +25,7 @@ const Audio_ = (() => {
   }
 
   async function startMic() {
+    if (typeof isAuthenticated === "function" && !isAuthenticated()) return false;
     if (micActive) return true;
     const c = await ensureContext();
     if (!c || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
@@ -52,7 +53,6 @@ const Audio_ = (() => {
   function attachElement(el) {
     el.volume = voiceGain;
     if (!actx || !analyser || el._wired) return;
-    if (actx.state !== "running") return;   // a suspended graph would mute it
     try {
       const src = actx.createMediaElementSource(el);
       src.connect(analyser); src.connect(actx.destination);
@@ -73,9 +73,14 @@ const Audio_ = (() => {
     a /= (cut1 * 255) || 1;
     b /= ((cut2 - cut1) * 255) || 1;
     c /= ((n - cut2) * 255) || 1;
-    // Nothing audible and no live mic: let the shader run its own idle motion.
+    // Nothing audible and no live mic: let the shader run its own gentle idle motion.
     if (Math.max(a, b, c) < 0.02 && !micActive) return null;
-    return [Math.min(1, a * 2.2), Math.min(1, b * 3.0), Math.min(1, c * 3.6)];
+    // Soft compressed scaling so the ribbon reacts gracefully to both mic and voice.
+    return [
+      Math.min(1, Math.pow(a * 1.45, 1.18)),
+      Math.min(1, Math.pow(b * 1.55, 1.18)),
+      Math.min(1, Math.pow(c * 1.65, 1.18))
+    ];
   }
 
   function energy() {

@@ -54,6 +54,10 @@ _CLOCK_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
                 "twelve": 12, "midday": 12, "noon": 12, "midnight": 0}
 _AT_CLOCK = re.compile(
     r"\bat\s+(\d{1,2}|" + "|".join(_CLOCK_WORDS) + r")(?::(\d{2}))?\s*(am|pm)?\b", re.I)
+_EXPLICIT_MERIDIEM = re.compile(
+    r"\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)|morning|afternoon|evening|night|tonight|midnight|noon|midday)\b",
+    re.I,
+)
 _TOMORROW = re.compile(r"\b(tomorrow|tonight|this evening|next week)\b", re.I)
 # "tomorrow evening" means the evening, not 9am.
 PART_OF_DAY = {"morning": (9, 0), "afternoon": (14, 0), "evening": (19, 0), "night": (21, 0)}
@@ -135,10 +139,17 @@ def parse_when(text: str, now: Optional[dt.datetime] = None) -> Optional[dt.date
                 due = now + dt.timedelta(hours=2)
     clock = clock_time(raw, "evening" if evening else "")
     if clock:
-        target = (due or now).replace(hour=clock[0], minute=clock[1],
-                                      second=0, microsecond=0)
+        base_day = due or now
+        target = base_day.replace(hour=clock[0], minute=clock[1], second=0, microsecond=0)
         if target <= now:
-            target += dt.timedelta(days=1)
+            # Bare clock time like "reminder at 9:47" at 9:46 PM means 21:47 tonight,
+            # not 09:47 tomorrow morning.
+            if (due is None and 1 <= clock[0] <= 11
+                    and not _EXPLICIT_MERIDIEM.search(raw)):
+                pm_today = now.replace(hour=clock[0] + 12, minute=clock[1], second=0, microsecond=0)
+                target = pm_today if pm_today > now else (target + dt.timedelta(days=1))
+            else:
+                target += dt.timedelta(days=1)
         due = target
     return due
 
@@ -148,22 +159,30 @@ def parse_reminder(text: str, now: Optional[dt.datetime] = None
     """Turn 'remind me in two days to recheck my temperature' into a due time
     and a subject, or None if this is not a reminder at all."""
     raw = (text or "").strip()
-    if not REMIND_INTENT.search(raw):
+    intent = REMIND_INTENT.search(raw)
+    if not intent:
         return None
     due = parse_when(raw, now)
     if due is None:
         return None
 
+    # Drop conversational preamble before "remind me" (e.g. "no no automatically remind me ...").
     subject = ""
-    body = REMIND_INTENT.sub("", raw)
+    tail = raw[intent.end():].strip()
+    body = tail if tail else REMIND_INTENT.sub("", raw)
     body = _IN_DELAY.sub("", body)
     body = _AT_CLOCK.sub("", body)
     body = _WHEN_WORDS.sub("", body)
-    about = _ABOUT.search(body.strip(" ,.!?"))
+    body = re.sub(r"\b(?:with\s+)?(?:auto(?:matically)?|autmoatically)\s+", " ", body, flags=re.I)
+    body = re.sub(r"\s+", " ", body).strip(" ,.!?")
+    about = _ABOUT.search(body)
     if about:
         subject = about.group(1).strip(" ,.!?")
     if not subject:
-        subject = body.strip(" ,.!?") or "your reminder"
+        cleaned_body = re.sub(r"^(?:with|that|to|for|me)\s+", "", body, flags=re.I).strip(" ,.!?")
+        subject = cleaned_body or "your reminder"
+    if subject.lower() in ("me", "you", "pinging me", "pinging you"):
+        subject = "check in"
     # The subject is echoed back and shown in the list, so first person has to
     # flip: "recheck my temperature" said back is "recheck your temperature".
     subject = _FLIP_PERSON.sub(lambda m: _PERSON[m.group(0).lower()], subject)
@@ -176,26 +195,26 @@ def parse_reminder(text: str, now: Optional[dt.datetime] = None
 
 
 def reminder_add(subject: str, due_at: str, expert: str = DEFAULT_EXPERT,
-                 session_id: str = "") -> Dict[str, Any]:
+                 session_id: str = "", user_id: Optional[int] = None) -> Dict[str, Any]:
     subject, expert = subject[:200], expert_or_default(expert)
-    reminder_id = db.reminders.add(subject, due_at, expert, session_id or "")
+    reminder_id = db.reminders.add(subject, due_at, expert, session_id or "", user_id=user_id)
     return {"id": reminder_id, "subject": subject, "due_at": due_at, "expert": expert}
 
 
-def reminder_list(include_done: bool = False) -> List[Dict[str, Any]]:
-    return db.reminders.list_all(include_done)
+def reminder_list(include_done: bool = False, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    return db.reminders.list_all(include_done, user_id=user_id)
 
 
-def reminders_due(now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
+def reminders_due(now: Optional[dt.datetime] = None, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
     stamp = (now or dt.datetime.now()).replace(microsecond=0).isoformat(sep=" ")
-    return db.reminders.due(stamp)
+    return db.reminders.due(stamp, user_id=user_id)
 
 
-def reminder_done(rid: Optional[int] = None) -> int:
+def reminder_done(rid: Optional[int] = None, user_id: Optional[int] = None) -> int:
     """Mark one reminder done, or every open one. Returns how many changed."""
     if rid is None:
-        return db.reminders.mark_all_done()
-    return db.reminders.mark_done(rid)
+        return db.reminders.mark_all_done(user_id=user_id)
+    return db.reminders.mark_done(rid, user_id=user_id)
 
 
 def say_when(due_at: str, now: Optional[dt.datetime] = None) -> str:

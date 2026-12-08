@@ -21,6 +21,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 
 from aurora.api import (
+    auth,
     chat,
     connectors,
     files,
@@ -38,7 +39,7 @@ from aurora.api import (
 )
 
 ROUTERS = [
-    system.router, chat.router, speech.router, vision.router, player.router,
+    auth.router, system.router, chat.router, speech.router, vision.router, player.router,
     files.router, library.router, reminders.router, goals.router, connectors.router,
     standing.router,
     sessions.router, memory.router, learning.router,

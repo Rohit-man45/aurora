@@ -17,9 +17,9 @@ db.memories.live(expert) — and never writes SQL itself.
 """
 
 from aurora.db import (connectors, documents, goals, memories, quota, reminders, rules, sessions,
-                       standing)
+                       standing, users)
 from aurora.db.core import close
 from aurora.db.schema import init_db
 
 __all__ = ["connectors", "documents", "goals", "memories", "quota", "reminders", "rules", "sessions", "standing",
-           "init_db", "close"]
+           "users", "init_db", "close"]

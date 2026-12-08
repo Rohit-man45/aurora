@@ -10,13 +10,13 @@ from __future__ import annotations
 import json
 from typing import Annotated, Any, Dict
 
-from fastapi import APIRouter, Form, HTTPException
+from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from aurora import agent
+from aurora import accounts, agent
 from aurora.schemas import ChatRequest, ChatUpload
 from aurora.skills.authoring import remember_pdf
-from aurora.skills.documents import process_document
+from aurora.skills.documents import process_document, read_upload_bytes
 from aurora.skills.imaging import remember_image
 
 router = APIRouter(tags=["chat"])
@@ -29,22 +29,34 @@ def sse(event: str, payload: Dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
 
 
+def _with_owner(body: Dict[str, Any], request: Request) -> Dict[str, Any]:
+    ctx = accounts.current_auth(request)
+    if ctx:
+        user, _ = ctx
+        body["user_id"] = int(user["id"])
+        body["user_name"] = user.get("name") or ""
+        body["user_focus"] = user.get("focus") or ""
+    return body
+
+
 @router.post("/api/chat")
-def chat(req: ChatRequest) -> Dict[str, Any]:
+def chat(req: ChatRequest, request: Request) -> Dict[str, Any]:
     """One turn, answered in full."""
-    turn = agent.perceive(req.model_dump())
+    turn = agent.perceive(_with_owner(req.model_dump(), request))
     if not turn.text and not turn.has_image:
         raise HTTPException(status_code=400, detail="Provide text, an image, or a document.")
     return agent.respond(turn)
 
 
 @router.post("/api/chat/upload")
-def chat_upload(form: Annotated[ChatUpload, Form(media_type="multipart/form-data")]) -> Dict[str, Any]:
+def chat_upload(form: Annotated[ChatUpload, Form(media_type="multipart/form-data")],
+                request: Request) -> Dict[str, Any]:
     """One turn with a file attached: a PDF, a Word file, a spreadsheet, a picture."""
     name = form.file.filename or "document"
-    raw = form.file.file.read()
+    raw = read_upload_bytes(form.file, name)
     document = process_document(name, raw)
-    turn = agent.perceive(form.model_dump(exclude={"file"}), document=document, doc_name=name)
+    turn = agent.perceive(_with_owner(form.model_dump(exclude={"file"}), request),
+                          document=document, doc_name=name)
 
     # Kept, so a later "drop page 3" or "make a meme of it" has something to act on.
     if name.lower().endswith(".pdf"):
@@ -55,9 +67,9 @@ def chat_upload(form: Annotated[ChatUpload, Form(media_type="multipart/form-data
 
 
 @router.post("/api/chat/stream")
-def chat_stream(req: ChatRequest) -> StreamingResponse:
+def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
     """One turn, streamed as server-sent events: start, delta..., done."""
-    turn = agent.perceive(req.model_dump())
+    turn = agent.perceive(_with_owner(req.model_dump(), request))
     if not turn.text and not turn.has_image:
         raise HTTPException(status_code=400, detail="Provide text, an image, or both.")
     events = (sse(event, payload) for event, payload in agent.stream(turn))
@@ -65,7 +77,8 @@ def chat_stream(req: ChatRequest) -> StreamingResponse:
 
 
 @router.get("/api/trace")
-def trace(limit: int = 10) -> Dict[str, Any]:
+def trace(request: Request, limit: int = 10) -> Dict[str, Any]:
     """The last few turns, step by step: how each was routed, what was
     retrieved, which model answered. Kept in memory, not in the database."""
-    return {"traces": agent.recent_traces(limit)}
+    uid = accounts.current_user_id(request)
+    return {"traces": agent.recent_traces(limit, user_id=uid)}

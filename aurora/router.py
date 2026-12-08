@@ -135,12 +135,12 @@ def route_expert(text: str, current: str,
     return best, scores[best], scores
 
 
-def consult_depth(session_id: str, expert: str) -> int:
+def consult_depth(session_id: str, expert: str, user_id: Optional[int] = None) -> int:
     """How many of this session's latest turns were handled by `expert`."""
     if not session_id:
         return 0
     depth = 0
-    for who in db.sessions.recent_experts(session_id):
+    for who in db.sessions.recent_experts(session_id, user_id=user_id):
         if who != expert:
             break
         depth += 1

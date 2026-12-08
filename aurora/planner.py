@@ -18,6 +18,7 @@ Three design decisions:
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Collection, Dict, List, Optional, Tuple
@@ -42,8 +43,11 @@ Rules:
 - Most turns need NO tools. Conversation, opinions, advice and general
   knowledge are answered without them. Calling nothing is a good answer.
 - "my results", "my report", "the file I sent" -> search_documents.
-- Only search_web for things that change: today's news, prices, scores,
-  a release date. Never for general knowledge you already have.
+- ALWAYS call search_web when asked for live, recent, current, trending, or
+  latest information: today's news, latest songs, latest movies, new releases,
+  prices, scores, weather, or release dates. Never use search_web for simple
+  calendar questions like "what is tomorrow" or "what is today's date" — use
+  current_time or CURRENT CLOCK instead.
 - A request to play, open or show something -> show_in_page.
 - A request to be reminded once -> set_reminder.
 - A request to be checked on, followed up or told something on a schedule
@@ -143,11 +147,15 @@ def _ask(models: List[str], messages: List[Dict[str, Any]], schemas: List[Dict[s
     raise error
 
 
-def _call_tool(call: Any, expert: str, session_id: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+def _call_tool(call: Any, expert: str, session_id: str,
+               user_id: Optional[int] = None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Run one tool the model asked for. Returns (result, record for the trace)."""
     name, arguments = call.function.name, call.function.arguments
     began = time.perf_counter()
-    result = toolbox.dispatch(name, arguments, expert=expert, session_id=session_id)
+    if user_id is not None:
+        result = toolbox.dispatch(name, arguments, expert=expert, session_id=session_id, user_id=user_id)
+    else:
+        result = toolbox.dispatch(name, arguments, expert=expert, session_id=session_id)
     record = {"stage": "done", "tool": name, "arguments": arguments[:200],
               "ms": int((time.perf_counter() - began) * 1000),
               "ok": "error" not in result and result.get("ok") is not False,
@@ -157,7 +165,9 @@ def _call_tool(call: Any, expert: str, session_id: str) -> Tuple[Dict[str, Any],
 
 def plan_iter(text: str, *, expert: str, session_id: str,
               history: Optional[List[Dict[str, str]]] = None,
-              allowed: Optional[Collection[str]] = None):
+              allowed: Optional[Collection[str]] = None,
+              max_steps: Optional[int] = None,
+              user_id: Optional[int] = None):
     """The loop as a generator: yields a record as each tool call starts and
     finishes, so the page can say what it is waiting on, and returns the
     PlanResult.
@@ -177,8 +187,10 @@ def plan_iter(text: str, *, expert: str, session_id: str,
     schemas = toolbox.schemas(names)                         # each agent gets its own tools
     started = time.perf_counter()
     out.stopped = "budget"                                   # unless the loop ends sooner
+    step_limit = max(1, min(MAX_STEPS, int(max_steps))) if max_steps is not None else MAX_STEPS
+    seen_calls: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
-    for step in range(MAX_STEPS):
+    for step in range(step_limit):
         if time.perf_counter() - started > MAX_SECONDS:
             out.stopped = "timeout"
             break
@@ -198,11 +210,20 @@ def plan_iter(text: str, *, expert: str, session_id: str,
                                                       "arguments": c.function.arguments}}
                                         for c in calls]})
         for call in calls:
+            sig = (call.function.name, re.sub(r"\s+", " ", (call.function.arguments or "").strip()))
             # Announced before it runs: "Calling Quill…" only helps while Quill is writing.
             yield {"stage": "start", "tool": call.function.name,
                    **toolbox.presentation(call.function.name, call.function.arguments)}
-            result, record = _call_tool(call, expert, session_id)
-            _absorb(out, call.function.name, result)
+            if sig in seen_calls:
+                result = seen_calls[sig]
+                record = {"stage": "done", "tool": call.function.name,
+                          "arguments": (call.function.arguments or "")[:200], "ms": 0,
+                          "ok": "error" not in result and result.get("ok") is not False,
+                          **toolbox.presentation(call.function.name, call.function.arguments)}
+            else:
+                result, record = _call_tool(call, expert, session_id, user_id=user_id)
+                seen_calls[sig] = result
+                _absorb(out, call.function.name, result)
             out.calls.append(record)
             yield record
             messages.append({"role": "tool", "tool_call_id": call.id,

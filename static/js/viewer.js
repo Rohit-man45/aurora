@@ -27,24 +27,41 @@ const Dock = (() => {
   const ICON_MUTE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>';
   const ICON_MUTED = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
   const ICON_VIDEO = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="M16 10l6-3v10l-6-3z"/></svg>';
+  const ICON_EXPAND = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+  const ICON_MINIMIZE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+  const ICON_MINI_DASH = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>';
   const fmt = (s) => { s = Math.max(0, Math.round(s || 0)); const m = Math.floor(s / 60), h = Math.floor(m / 60);
     return h ? h + ":" + String(m % 60).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0") : m + ":" + String(s % 60).padStart(2, "0"); };
   const ytPost = (frame, func, args) => {
     if (!frame || !frame.contentWindow) return;
     try { frame.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: args || [] }), "*"); } catch (_) {}
   };
-  const listen = (frame) => frame.addEventListener("load", () => {
-    // Ask the player to send events; without this it stays silent.
-    try { frame.contentWindow.postMessage(JSON.stringify({ event: "listening", id: "aurora" }), "*"); } catch (_) {}
-  });
+  const listen = (frame) => {
+    let pings = 0;
+    const ping = () => {
+      if (!frame || !frame.contentWindow) return;
+      try { frame.contentWindow.postMessage(JSON.stringify({ event: "listening", id: "aurora" }), "*"); } catch (_) {}
+    };
+    frame.addEventListener("load", () => {
+      ping();
+      const iv = setInterval(() => {
+        ping();
+        if (++pings >= 6) clearInterval(iv);
+      }, 500);
+    });
+  };
 
   function open(kind) {
     if (mode === "video" && kind !== "video") Cinema.stop();   // the frame is about to be cleared
     mode = kind || "card";
     const d = el("dock");
     d.dataset.mode = mode;
-    d.classList.remove("theater");
+    d.classList.remove("theater", "mu-expanded", "dragging", "vid-mini");
+    d.style.setProperty("--dock-dx", "0px");
+    d.style.setProperty("--dock-dy", "0px");
+    document.body.classList.remove("video-mini");
     document.body.classList.add("dock-open");
+    document.body.classList.toggle("dock-media", mode === "music" || mode === "video");
     d.setAttribute("aria-hidden", "false");
     Music.syncMini();
   }
@@ -52,9 +69,9 @@ const Dock = (() => {
      in the mini player, and a video stops only when it is dismissed itself. */
   function hide() {
     const d = el("dock");
-    document.body.classList.remove("dock-open");
+    document.body.classList.remove("dock-open", "dock-media", "video-mini");
     d.setAttribute("aria-hidden", "true");
-    d.classList.remove("theater");
+    d.classList.remove("theater", "vid-mini");
     if (document.fullscreenElement === d) { try { document.exitFullscreen(); } catch (_) {} }
     mode = "";                 // the attribute stays until the next open, so the
     Music.syncMini();          // generic header does not flash during the fade
@@ -102,7 +119,8 @@ const Dock = (() => {
       // The page's origin has to travel with the embed for the player to
       // accept commands and report errors back.
       frame.src = it.embed + "&origin=" + encodeURIComponent(location.origin);
-      frame.allow = "autoplay; encrypted-media; picture-in-picture";
+      frame.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+      frame.allowFullscreen = true;
       frame.referrerPolicy = "strict-origin-when-cross-origin";
       frame.title = it.title || "Video";
       listen(frame);
@@ -112,11 +130,15 @@ const Dock = (() => {
       ui.className = "cin-ui";
       const meta = [it.views, it.published, it.length].filter(Boolean)
         .map((x) => "<span>" + escapeHtml(x) + "</span>").join('<i style="opacity:.5">·</i>');
+      const ytAcct = (it && it.account) || (state.mediaConnectors && state.mediaConnectors.youtube && state.mediaConnectors.youtube.connected ? state.mediaConnectors.youtube : null);
+      const ytLabel = ytAcct ? ("YouTube · " + (ytAcct.account_email || ytAcct.email || "Connected")) : (it.channel || "YouTube");
       ui.innerHTML =
         '<div class="cin-top">'
-        + '<button class="liq-btn liq-ico cin-ico press" data-cin="back" aria-label="Close">' + ICON_BACK + "</button>"
-        + '<div class="cin-crumb">' + escapeHtml(it.channel || "YouTube") + "</div>"
+        + '<button class="liq-btn liq-ico cin-ico press" data-cin="back" aria-label="Minimize video" title="Minimize">' + ICON_MINIMIZE + "</button>"
+        + '<div class="cin-crumb" id="cinAcctCrumb">' + escapeHtml(ytLabel) + "</div>"
         + (queue.length > 1 ? '<button class="liq-btn cin-ico text press" data-cin="rail">Up next ' + (queue.length) + "</button>" : "")
+        + '<button class="liq-btn liq-ico cin-ico press" data-cin="back" aria-label="Minimize video" title="Minimize">' + ICON_MINI_DASH + "</button>"
+        + '<button class="liq-btn liq-ico cin-ico press" data-cin="theater" aria-label="Expand video" title="Expand">' + ICON_EXPAND + "</button>"
         + '<button class="liq-btn liq-ico cin-ico press" data-cin="close" aria-label="Close">' + ICON_X + "</button>"
         + "</div>"
         + '<div class="cin-mid">'
@@ -140,6 +162,21 @@ const Dock = (() => {
         + '<button class="liq-btn liq-ico cin-ico press" data-cin="full" aria-label="Fullscreen">' + ICON_FULL + "</button>"
         + "</div></div></div>";
       root.appendChild(ui);
+
+      // Minimized PiP bottom bar (shown only when #dock.vid-mini is active)
+      const miniBar = document.createElement("div");
+      miniBar.className = "cin-mini-bar";
+      miniBar.innerHTML =
+        '<button class="cin-mini-pill press" data-cin="toggle">Pause</button>'
+        + '<button class="cin-mini-pill press" data-cin="mute">Mute</button>'
+        + '<span class="cin-mini-sp"></span>'
+        + '<button class="cin-mini-ico press" data-cin="restore" aria-label="Expand video" title="Expand">' + ICON_EXPAND + "</button>"
+        + '<button class="cin-mini-ico press" data-cin="close" aria-label="Close video" title="Close">' + ICON_X + "</button>";
+      miniBar.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-cin]");
+        if (b) { e.stopPropagation(); act(b.dataset.cin); }
+      });
+      root.appendChild(miniBar);
 
       if (queue.length > 1) {
         const rail = document.createElement("div");
@@ -226,6 +263,8 @@ const Dock = (() => {
         p.classList.toggle("paused", !playing);
         p.innerHTML = playing ? '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>'
                               : '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+        const mp = q('.cin-mini-bar [data-cin="toggle"]');
+        if (mp) mp.textContent = playing ? "Pause" : "Play";
       }
       if (t.state === 1) wake(); else { clearTimeout(idle); root.classList.remove("idle"); }
     }
@@ -234,11 +273,37 @@ const Dock = (() => {
       if (what === "toggle") ytPost(frame, t.state === 1 ? "pauseVideo" : "playVideo");
       else if (what === "back10") { t.cur = Math.max(0, t.cur - 10); ytPost(frame, "seekTo", [t.cur, true]); paintTime(t.cur); }
       else if (what === "fwd10") { t.cur = Math.min(t.dur || t.cur + 10, t.cur + 10); ytPost(frame, "seekTo", [t.cur, true]); paintTime(t.cur); }
-      else if (what === "mute") { muted = !muted; ytPost(frame, muted ? "mute" : "unMute"); const b = q('[data-cin="mute"]'); if (b) b.innerHTML = muted ? ICON_MUTED : ICON_MUTE; }
+      else if (what === "mute") {
+        muted = !muted; ytPost(frame, muted ? "mute" : "unMute");
+        const b = q('[data-cin="mute"]'); if (b) b.innerHTML = muted ? ICON_MUTED : ICON_MUTE;
+        const mb = q('.cin-mini-bar [data-cin="mute"]'); if (mb) mb.textContent = muted ? "Unmute" : "Mute";
+      }
       else if (what === "rail") { railOn = !railOn; root.classList.toggle("rail-off", !railOn); }
+      else if (what === "theater") { el("dock").classList.toggle("theater"); }
       else if (what === "full") fullscreen();
-      else if (what === "back" || what === "close") dismiss();
+      else if (what === "back") minimize();
+      else if (what === "restore") restore();
+      else if (what === "close") dismiss();
       wake();
+    }
+    function minimize() {
+      const d = el("dock");
+      if (document.fullscreenElement === d) { try { document.exitFullscreen(); } catch (_) {} }
+      d.classList.remove("theater", "dragging");
+      d.classList.add("vid-mini");
+      d.style.setProperty("--dock-dx", "0px");
+      d.style.setProperty("--dock-dy", "0px");
+      document.body.classList.remove("dock-open", "dock-media");
+      document.body.classList.add("video-mini");
+    }
+    function restore() {
+      const d = el("dock");
+      d.classList.remove("vid-mini", "dragging");
+      d.style.setProperty("--dock-dx", "0px");
+      d.style.setProperty("--dock-dy", "0px");
+      document.body.classList.remove("video-mini");
+      document.body.classList.add("dock-open", "dock-media");
+      mode = "video";
     }
     function fullscreen() {
       const d = el("dock");
@@ -392,15 +457,15 @@ const Dock = (() => {
     let list = [], listIndex = 0;          // the preview queue: current + what follows
     let frame = null, showVideo = false, accent = "#b9c4ff", loading = "";
     let stallTimer = 0, tapTimer = 0;
-    const PL_KEY = "aurora.playlist";
+    const plKey = () => (state.user && state.user.id) ? ("aurora.playlist.u" + state.user.id) : "aurora.playlist";
 
     const card = () => el("dockBody").querySelector(".mu");
     const q = (sel) => { const c = card(); return c ? c.querySelector(sel) : null; };
     const now = () => list[listIndex] || track || {};
 
-    /* ── Playlist: yours, on this device, no account ────────────────── */
-    function playlist() { try { return JSON.parse(localStorage.getItem(PL_KEY) || "[]"); } catch (_) { return []; } }
-    function savePlaylist(items) { try { localStorage.setItem(PL_KEY, JSON.stringify(items.slice(0, 200))); } catch (_) {} }
+    /* ── Playlist: yours, scoped per account ─────────────────────────── */
+    function playlist() { try { return JSON.parse(localStorage.getItem(plKey()) || "[]"); } catch (_) { return []; } }
+    function savePlaylist(items) { try { localStorage.setItem(plKey(), JSON.stringify(items.slice(0, 200))); } catch (_) {} }
     const same = (a, b) => a && b && a.title === b.title && a.artist === b.artist;
     function inPlaylist(t) { return playlist().some((x) => same(x, t)); }
     function addToPlaylist(t) {
@@ -454,9 +519,15 @@ const Dock = (() => {
           r.classList.toggle("on", on); r.classList.toggle("playing", on && playing);
         });
         const vb = q("#muVideoBtn"); if (vb) vb.classList.toggle("on", showVideo);
+        const vq = q("#muVideoQuick");
+        if (vq) {
+          vq.classList.toggle("on", showVideo);
+          vq.hidden = source !== "youtube";
+        }
       }
       const mini = el("miniPlayer");
       if (mini && !mini.hidden) {
+        mini.classList.toggle("playing", playing);
         el("miniFill").style.width = pct + "%";
         el("miniPlay").innerHTML = playing ? ICON_PAUSE : ICON_PLAY;
       }
@@ -474,7 +545,8 @@ const Dock = (() => {
       if (frame) return frame;
       frame = document.createElement("iframe");
       frame.id = "dockPlayer";
-      frame.allow = "autoplay; encrypted-media";
+      frame.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+      frame.allowFullscreen = true;
       frame.referrerPolicy = "strict-origin-when-cross-origin";
       frame.title = "Music";
       listen(frame);
@@ -621,8 +693,15 @@ const Dock = (() => {
       volume(state.voiceVolume == null ? 1 : state.voiceVolume);
     }
     function seek(frac) {
-      if (source === "preview" && audio && audio.duration) audio.currentTime = frac * audio.duration;
-      else if (yt.dur) { yt.cur = frac * yt.dur; ytPost(frame, "seekTo", [yt.cur, true]); }
+      if (source === "preview" && audio && audio.duration) {
+        audio.currentTime = frac * audio.duration;
+      } else {
+        const dur = yt.dur || (now() && now().seconds) || 0;
+        if (dur) {
+          yt.cur = frac * dur;
+          ytPost(frame, "seekTo", [yt.cur, true]);
+        }
+      }
       paint();
     }
 
@@ -730,14 +809,24 @@ const Dock = (() => {
       c.style.setProperty("--mu-accent", accent);
       const art = t.art || (ytQueue[0] && ytQueue[0].thumb) || "";
       const meta = [t.genre || (track && track.genre), t.album || (track && track.album), t.year || (track && track.year)].filter(Boolean);
+      const spAcct = (view && view.account) || (state.mediaConnectors && state.mediaConnectors.spotify && state.mediaConnectors.spotify.connected ? state.mediaConnectors.spotify : null);
+      const spPill = spAcct ? ('<span class="mu-acct-badge" id="muAcctBadge">Spotify · ' + escapeHtml(spAcct.account_email || spAcct.email || "Connected") + "</span>") : "";
       c.innerHTML =
-        '<div class="mu-ambient" style="background-image:url(' + escapeHtml(art) + ')"></div><div class="mu-veil"></div>'
+        '<div class="mu-ambient" style="background-image:url(' + escapeHtml(art) + ')"></div>'
+        /* Minimal chrome: close + options tucked top-right */
         + '<div class="mu-chrome">'
-        + '<button class="liq-btn liq-ico press" id="muBack" aria-label="Hide the player">' + ICON_BACK + "</button>"
         + '<span id="muSource" class="mu-source" hidden></span>'
-        + '<button class="liq-btn liq-ico press" id="muMenuBtn" aria-label="More">' + ICON_DOTS + "</button>"
-        + "</div>"
+        + spPill
+        + '<div class="mu-chrome-r">'
+        + '<button class="liq-btn liq-ico press" id="muVideoQuick" aria-label="Toggle video" title="Show or hide video" hidden>' + ICON_VIDEO + "</button>"
+        + '<button class="liq-btn liq-ico press" id="muExpandQuick" aria-label="Expand player" title="Expand">' + ICON_EXPAND + "</button>"
+        + '<button class="liq-btn liq-ico press" id="muMenuBtn" aria-label="More" title="More options">' + ICON_DOTS + "</button>"
+        + '<button class="liq-btn liq-ico press" id="muBack" aria-label="Hide the player" title="Minimize">' + ICON_X + "</button>"
+        + "</div></div>"
+        /* Overflow menu */
         + '<div class="mu-menu liquid" id="muMenu">'
+        + '<button id="muAdd">+ Add to playlist</button>'
+        + '<button id="muExpand"><span>Songs &amp; Similar</span></button>'
         + '<button id="muVideoBtn">' + ICON_VIDEO + "<span>" + (showVideo ? "Hide the video" : "Show the video") + "</span></button>"
         + (links.spotify ? '<a target="_blank" rel="noopener" href="' + escapeHtml(links.spotify) + '">Open in Spotify</a>' : "")
         + (links.apple ? '<a target="_blank" rel="noopener" href="' + escapeHtml(links.apple) + '">Open in Apple Music</a>' : "")
@@ -745,44 +834,68 @@ const Dock = (() => {
         + (ytQueue[ytIndex] ? '<a target="_blank" rel="noopener" href="' + escapeHtml(ytQueue[ytIndex].watch) + '">Open in YouTube</a>' : "")
         + '<button id="muStop">' + ICON_X + "<span>Stop</span></button>"
         + "</div>"
+        /* Top row: art + title/artist */
+        + '<div class="mu-pill-body">'
         + '<div class="mu-hero"><div class="mu-artwrap"><div class="mu-glow" style="background-image:url(' + escapeHtml(art) + ')"></div>'
         + '<img id="muArt" class="mu-art" alt="" src="' + escapeHtml(art) + '"></div></div>'
-        + '<div class="mu-video"></div>'
         + '<div class="mu-head"><div>'
         + '<div id="muTitle" class="mu-title" title="' + escapeHtml(t.title || "") + '">' + titleHtml(t.title || (view && view.query) || "") + "</div>"
         + '<div id="muArtist" class="mu-artist">' + escapeHtml(t.artist || "") + "</div>"
-        + (meta.length ? '<div class="mu-meta">' + meta.map(escapeHtml).join("<i>•</i>") + "</div>" : "")
+        + "</div></div>"
         + "</div>"
-        + '<button class="mu-bigplay press" id="muBig" data-mu="toggle" aria-label="Play or pause">' + ICON_PLAY + "</button>"
-        + "</div>"
-        + '<div class="mu-scrub"><div class="mu-bar" id="muBar"><div class="mu-fill"></div><div class="mu-knob" style="left:0"></div></div>'
-        + '<div class="mu-times"><span id="muCur">0:00</span><span id="muDur">' + fmt(t.seconds || 0) + "</span></div></div>"
+        /* Middle row: centred transport controls */
         + '<div class="mu-ctl">'
         + '<button class="mu-btn press" data-mu="previous" aria-label="Previous">' + ICON_PREV + "</button>"
         + '<button class="mu-btn mu-main press" id="muPlay" data-mu="toggle" aria-label="Play or pause">' + ICON_PAUSE + "</button>"
         + '<button class="mu-btn press" data-mu="next" aria-label="Next">' + ICON_NEXT + "</button>"
         + "</div>"
-        + '<div class="mu-acts"><button class="liq-btn mu-pill press" id="muAdd">+ Add to playlist</button></div>'
+        /* Bottom row: clean progress bar */
+        + '<div class="mu-scrub"><div class="mu-bar" id="muBar"><div class="mu-fill"></div><div class="mu-knob" style="left:0"></div></div>'
+        + '<div class="mu-times"><span id="muCur">0:00</span><span id="muDur">' + fmt(t.seconds || 0) + "</span></div></div>"
+        /* Video slot (shown only when "Show video" is toggled) */
+        + '<div class="mu-video"></div>'
+        /* Related lists (shown only when expanded from menu) */
         + '<div id="muLists"></div>';
       body.appendChild(c);
 
       c.querySelectorAll("[data-mu]").forEach((b) => b.addEventListener("click", () => control(b.dataset.mu)));
       c.querySelector("#muBack").addEventListener("click", minimize);
       c.querySelector("#muStop").addEventListener("click", () => { stop(); dismiss(); });
-      c.querySelector("#muAdd").addEventListener("click", () => toast(addToPlaylist(now()), 2200));
+      c.querySelector("#muAdd").addEventListener("click", () => { toast(addToPlaylist(now()), 2200); menu.classList.remove("open"); });
+      const expandBtn = c.querySelector("#muExpand");
+      const expandQuick = c.querySelector("#muExpandQuick");
+      const toggleExpand = () => {
+        const dock = el("dock");
+        const expanded = dock.classList.toggle("mu-expanded");
+        const sp = expandBtn && expandBtn.querySelector("span");
+        if (sp) sp.textContent = expanded ? "Hide Songs & Similar" : "Songs & Similar";
+        if (expandQuick) expandQuick.classList.toggle("on", expanded);
+        if (expanded) renderLists();
+      };
+      if (expandBtn) expandBtn.addEventListener("click", () => { toggleExpand(); menu.classList.remove("open"); });
+      if (expandQuick) expandQuick.addEventListener("click", toggleExpand);
       const menu = c.querySelector("#muMenu");
       c.querySelector("#muMenuBtn").addEventListener("click", (e) => { e.stopPropagation(); menu.classList.toggle("open"); });
       c.addEventListener("click", (e) => { if (!e.target.closest("#muMenu") && !e.target.closest("#muMenuBtn")) menu.classList.remove("open"); });
       c.querySelector("#muVideoBtn").addEventListener("click", () => { toggleVideo(!showVideo); menu.classList.remove("open"); });
+      const vqBtn = c.querySelector("#muVideoQuick");
+      if (vqBtn) vqBtn.addEventListener("click", () => toggleVideo(!showVideo));
       const bar = c.querySelector("#muBar");
       const frac = (e) => { const r = bar.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
       let drag = false;
-      bar.addEventListener("pointerdown", (e) => { drag = true; bar.classList.add("drag"); bar.setPointerCapture(e.pointerId); });
+      bar.addEventListener("pointerdown", (e) => {
+        drag = true;
+        bar.classList.add("drag");
+        try { bar.setPointerCapture(e.pointerId); } catch (_) {}
+        const f = bar.querySelector(".mu-fill"), k = bar.querySelector(".mu-knob");
+        if (f) f.style.width = frac(e) * 100 + "%";
+        if (k) k.style.left = frac(e) * 100 + "%";
+      });
       bar.addEventListener("pointermove", (e) => { if (drag) { const f = bar.querySelector(".mu-fill"), k = bar.querySelector(".mu-knob"); f.style.width = frac(e) * 100 + "%"; k.style.left = frac(e) * 100 + "%"; } });
       bar.addEventListener("pointerup", (e) => { if (!drag) return; drag = false; bar.classList.remove("drag"); seek(frac(e)); });
       bar.addEventListener("pointercancel", () => { drag = false; bar.classList.remove("drag"); });
       placeFrame();
-      renderLists();
+      if (el("dock").classList.contains("mu-expanded")) renderLists();
       paint();
     }
 
@@ -1088,8 +1201,12 @@ const Dock = (() => {
      player. A small delay, because YouTube sometimes reports 150 then plays. */
   let skipTimer = 0, skipToastAt = 0;
   window.addEventListener("message", (e) => {
-    if (typeof e.data !== "string" || !/youtube/.test(e.origin)) return;
-    let msg; try { msg = JSON.parse(e.data); } catch (_) { return; }
+    if (!/youtube/.test(e.origin || "")) return;
+    let msg = e.data;
+    if (typeof msg === "string") {
+      try { msg = JSON.parse(msg); } catch (_) { return; }
+    }
+    if (!msg || typeof msg !== "object") return;
     // Two players can exist — the off-screen music engine and the cinema —
     // so each message is routed by which frame sent it.
     const fromCinema = Cinema.frame() && e.source === Cinema.frame().contentWindow;
@@ -1117,7 +1234,63 @@ const Dock = (() => {
   });
   document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) el("dock").classList.remove("theater"); });
 
-  return { handle, close, dismiss, player, answersPending, referenceStrip, showReferences, localCommand, lightbox,
+  /* Draggable media dock (music pill & video card) */
+  (() => {
+    const dock = el("dock");
+    if (!dock) return;
+    let drag = null;
+    const readPx = (v) => parseFloat(v) || 0;
+    dock.addEventListener("pointerdown", (e) => {
+      const canDrag = document.body.classList.contains("dock-media") || document.body.classList.contains("video-mini");
+      if (e.button !== 0 || !canDrag) return;
+      if (dock.classList.contains("theater") || document.fullscreenElement === dock) return;
+      if (e.target.closest("button, a, input, [data-mu], [data-cin], .mu-bar, .cin-bar, .cin-rail, .mu-menu, #muLists, iframe")) return;
+      drag = {
+        sx: e.clientX, sy: e.clientY,
+        ox: readPx(dock.style.getPropertyValue("--dock-dx")),
+        oy: readPx(dock.style.getPropertyValue("--dock-dy")),
+        rect: dock.getBoundingClientRect(),
+      };
+      dock.classList.add("dragging");
+      try { dock.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    dock.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+      const minX = 12 - (drag.rect.left - drag.ox), maxX = (window.innerWidth - 12) - (drag.rect.right - drag.ox);
+      const minY = 12 - (drag.rect.top - drag.oy), maxY = (window.innerHeight - 12) - (drag.rect.bottom - drag.oy);
+      dock.style.setProperty("--dock-dx", Math.max(minX, Math.min(maxX, drag.ox + dx)) + "px");
+      dock.style.setProperty("--dock-dy", Math.max(minY, Math.min(maxY, drag.oy + dy)) + "px");
+    });
+    const end = (e) => {
+      if (!drag) return;
+      drag = null;
+      dock.classList.remove("dragging");
+      try { dock.releasePointerCapture(e.pointerId); } catch (_) {}
+    };
+    dock.addEventListener("pointerup", end);
+    dock.addEventListener("pointercancel", end);
+    dock.addEventListener("dblclick", (e) => {
+      if (dock.classList.contains("vid-mini")) { Cinema.restore(); return; }
+      if (!document.body.classList.contains("dock-media")) return;
+      if (e.target.closest("button, a, input, .mu-bar, .cin-bar, .mu-menu, #muLists")) return;
+      dock.style.setProperty("--dock-dx", "0px");
+      dock.style.setProperty("--dock-dy", "0px");
+    });
+  })();
+
+  function syncAccounts() {
+    const badge = document.getElementById("muAcctBadge");
+    const sp = state.mediaConnectors && state.mediaConnectors.spotify;
+    if (badge && (!sp || !sp.connected)) badge.remove();
+    const crumb = document.getElementById("cinAcctCrumb");
+    const yt = state.mediaConnectors && state.mediaConnectors.youtube;
+    if (crumb) {
+      crumb.textContent = (yt && yt.connected) ? ("YouTube · " + (yt.account_email || "Connected")) : "YouTube";
+    }
+  }
+
+  return { handle, close, dismiss, player, answersPending, referenceStrip, showReferences, localCommand, lightbox, syncAccounts,
            mediaPlaying: () => Music.playing() || Cinema.playing(),
            duck: (on) => Music.duck(on),
            isOpen: () => document.body.classList.contains("dock-open") };

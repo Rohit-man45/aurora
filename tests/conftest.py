@@ -7,10 +7,25 @@ that outranks .env, which exists precisely for this.
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
 import tempfile
 
-os.environ["AURORA_TEST_DB"] = os.path.join(tempfile.mkdtemp(prefix="aurora-test-"), "test.db")
+_TEST_TMP_DIR = tempfile.mkdtemp(prefix="aurora-test-")
+os.environ["AURORA_TEST_DB"] = os.path.join(_TEST_TMP_DIR, "test.db")
+
+
+def _cleanup_test_tmp() -> None:
+    try:
+        from aurora.db import core
+        core._conn.close()
+    except Exception:
+        pass
+    shutil.rmtree(_TEST_TMP_DIR, ignore_errors=True)
+
+
+atexit.register(_cleanup_test_tmp)
 # The planner talks to a provider. Tests that exercise it script the model
 # instead (tests/test_planner.py), so it is off by default and the suite
 # stays offline and fast.
@@ -50,6 +65,15 @@ def no_model_listing(monkeypatch):
     from aurora.skills import vision
     for module in (llm, system, vision):
         monkeypatch.setattr(module, "list_models", lambda force=False: [])
+
+
+@pytest.fixture(autouse=True)
+def clean_model_health():
+    """Never let a cooldown/exhausted mark from one test poison another."""
+    from aurora import llm
+    llm.reset_model_health()
+    yield
+    llm.reset_model_health()
 
 
 @pytest.fixture(scope="session")

@@ -9,133 +9,172 @@
 const Speech = (() => {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   let rec = null, finalText = "", silenceTimer = null, recLang = "";
-  let wantListening = false, paused = false;
+  let wantListening = false, paused = false, manualListening = false;
   let lastInterim = "";
   let lastSent = "", lastSentAt = 0;
+  let isCommitting = false;
+  let lastSeenText = "";
+  let lastSpeechAt = 0;
+  let silenceInterval = null;
   const supported = !!SR;
 
-  /* How long to wait after the last word before treating a turn as finished.
-     A flat second cuts people off constantly: an ordinary pause while choosing
-     a word runs well past it, and the half-sentence gets answered. The wait
-     stretches when the phrase is plainly unfinished — a trailing conjunction,
-     preposition or comma — and when only a word or two has been heard. */
-  const HANG_BASE = 1800, HANG_UNFINISHED = 3200, HANG_SHORT = 2600;
-  const TRAILING = new RegExp("\\b(a|an|and|or|but|so|if|is|are|was|were|the|to|of|for|" +
-    "with|my|our|your|his|her|their|its|i|it|that|this|these|those|about|like|from|" +
-    "then|than|as|at|in|on|by|do|does|did|can|could|should|would|will|shall|may|" +
-    "might|have|has|had|because|when|while|who|whom|whose|which|what|how|why|" +
-    "very|really|just|some|any|no|not)$", "i");
-
-  function endpointDelay(text) {
-    const t = (text || "").trim();
-    if (!t) return HANG_BASE;
-    if (/[,;:\u2014\u2013-]$/.test(t) || TRAILING.test(t)) return HANG_UNFINISHED;
-    if (t.split(/\s+/).length <= 2) return HANG_SHORT;
-    return HANG_BASE;
-  }
-
-  /* Commit whatever has been heard. Chrome delivers the final version of
-     whatever was still interim a moment AFTER the turn is submitted; letting
-     those land would append the same words to a freshly cleared buffer and
-     send — and have Aurora answer — the identical question twice. abort()
-     throws that tail away, and the dedupe window catches whatever slips past
-     a recogniser restart. */
-  // Voice entry to the studio: "open the image studio", "find the mouse in
-  // this photo". The find phrasings carry their own target, so they open the
-  // panel AND run the search rather than becoming a chat message.
+  /* Snappy pause before auto-answering (780ms silence, 220ms after ASR final). */
+  const SILENCE_TIMEOUT_MS = 780;
   const STUDIO_OPEN = /\b(open|show|launch|start)\b.{0,12}\b(image studio|photo studio|studio|image editor|photo editor)\b/i;
   const STUDIO_FIND = /\b(find|locate|spot|point out|highlight|where is|where'?s)\b\s+(.+?)\s*\b(in|on)\b\s+(this|the)\s+(image|photo|picture|pic|frame)\b/i;
 
-  function commit() {
-    const utterance = (finalText + " " + lastInterim).replace(/\s+/g, " ").trim();
-    finalText = ""; lastInterim = "";
-    if (utterance.length < 2) return;
-
-    // A pending device confirmation owns the next yes or no.
-    if (Dock.answersPending(utterance)) {
-      if (rec) { try { rec.abort(); } catch (_) {} }
-      if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
-      return;
-    }
-
-    // Wake mode: nothing leaves this function until the phrase is heard.
-    let spoken = utterance;
-    if (prefs.wakeWord) {
-      const rest = afterWake(utterance);
-      if (rest === null) {
-        if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
-        finalText = ""; lastInterim = "";
-        return;                       // not addressed to Aurora
+  function startWatchdog() {
+    stopWatchdog();
+    silenceInterval = setInterval(() => {
+      if (!wantListening || paused || isCommitting) return;
+      const current = (finalText + " " + lastInterim).trim() ||
+                      (liveBubble && liveBubble.bubble && !liveBubble.committed ? liveBubble.bubble.textContent.trim() : "");
+      if (current.length >= 2) {
+        if (!lastSpeechAt) lastSpeechAt = Date.now();
+        const elapsed = Date.now() - lastSpeechAt;
+        if (elapsed >= SILENCE_TIMEOUT_MS) {
+          commit(false);
+        }
       }
-      if (!rest) {
-        // "Hello Aurora" on its own: acknowledge and wait for the request.
-        if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
-        setStatus("LISTENING...");
-        if (state.ttsEnabled) speak("I am listening.");
-        else toast("Listening…", 1600);
+    }, 100);
+  }
+
+  function stopWatchdog() {
+    if (silenceInterval) { clearInterval(silenceInterval); silenceInterval = null; }
+  }
+
+  function hasUtterance() {
+    if (isCommitting) return false;
+    const text = (finalText + " " + lastInterim).replace(/\s+/g, " ").trim();
+    if (text.length >= 2) return true;
+    if (liveBubble && liveBubble.bubble && !liveBubble.committed && liveBubble.bubble.textContent.trim().length >= 2) return true;
+    return false;
+  }
+
+  function commitNow() {
+    commit(true);
+  }
+
+  function commit(force = false) {
+    clearTimeout(silenceTimer);
+    silenceTimer = null;
+    stopWatchdog();
+
+    if (isCommitting) return;
+
+    try {
+      let utterance = (finalText + " " + lastInterim).replace(/\s+/g, " ").trim();
+      if (!utterance && liveBubble && liveBubble.bubble && !liveBubble.committed) {
+        utterance = liveBubble.bubble.textContent.replace(/\s+/g, " ").trim();
+      }
+      finalText = "";
+      lastInterim = "";
+      lastSeenText = "";
+      lastSpeechAt = 0;
+
+      if (!utterance || utterance.length < 2) {
+        if (liveBubble && !liveBubble.committed) {
+          try { liveBubble.wrap.remove(); } catch (_) {}
+          liveBubble = null;
+        }
+        if (wantListening && !paused) startWatchdog();
         return;
       }
-      spoken = rest;
-      utterance = rest;
-    }
 
-    const findHit = STUDIO_FIND.exec(utterance);
-    if (findHit || STUDIO_OPEN.test(utterance)) {
-      if (rec) { try { rec.abort(); } catch (_) {} }
-      if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
-      Studio.open();
-      if (findHit) {
-        const target = findHit[2].trim();
-        setTimeout(() => Studio.find(target), 260);
-      }
-      return;
-    }
-
-    // With the studio open, speech drives the panel. Anything that is not a
-    // command falls through untouched and becomes a normal question, so you
-    // can still just talk to Aurora about the picture.
-    if (Studio.isOpen()) {
-      let reply = null;
-      try { reply = Studio.command(utterance); } catch (_) { reply = null; }
-      // A question about the open photo is answered in the studio, by the
-      // vision model, rather than in a chat hidden behind it.
-      if (reply === null && Studio.hasImage() && /\b(what|which|who|where|how|why|is|are|does|do|can|any)\b/i.test(utterance)) {
-        Studio.askAbout(utterance); reply = true;
-      }
-      if (reply !== null) {                       // null means "not a command"
-        if (rec) { try { rec.abort(); } catch (_) {} }
-        if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
-        if (typeof reply === "string") {
-          if (state.ttsEnabled) speak(reply); else toast(reply, 2000);
+      // A pending device confirmation owns the next yes or no.
+      if (Dock.answersPending(utterance)) {
+        pause();
+        if (liveBubble && !liveBubble.committed) {
+          try { liveBubble.wrap.remove(); } catch (_) {}
+          liveBubble = null;
         }
         return;
       }
-    }
 
-    if (rec) { try { rec.abort(); } catch (_) {} }
-
-    // With a song or a video audible, the microphone hears the lyrics too.
-    // While media plays, only player words or "Aurora …" get through; the
-    // rest is the speaker, not the person.
-    if (!prefs.wakeWord && Dock.mediaPlaying() && !MEDIA_WORDS.test(utterance)) {
-      if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
-      if (Date.now() - mediaHintAt > 60000) {
-        toast("Music is playing — say \"Aurora\" first, or pause it.", 3000);
-        mediaHintAt = Date.now();
+      // Wake word handling: strip prefix if user said "Hey Aurora, what is the weather?"
+      const stripped = afterWake(utterance);
+      if (stripped !== null && stripped.length > 0) {
+        utterance = stripped;
       }
-      return;
-    }
+      // If user said ONLY the wake phrase (e.g. "Hey Aurora"):
+      // Keep "Hey Aurora" so Aurora directly answers with a greeting!
+      if (!utterance) {
+        utterance = "Hey Aurora";
+      }
 
-    const now = Date.now();
-    if (state.busy || state.status === "SPEAKING"
-        || (utterance === lastSent && now - lastSentAt < 4000)) {
-      // Discarded: drop the interim bubble so it cannot be mistaken for a
-      // question that was actually asked.
-      if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} liveBubble = null; }
-      return;
+      const findHit = STUDIO_FIND.exec(utterance);
+      if (findHit || STUDIO_OPEN.test(utterance)) {
+        pause();
+        if (liveBubble && !liveBubble.committed) {
+          try { liveBubble.wrap.remove(); } catch (_) {}
+          liveBubble = null;
+        }
+        Studio.open();
+        if (findHit) {
+          const target = findHit[2].trim();
+          setTimeout(() => Studio.find(target), 260);
+        }
+        return;
+      }
+
+      if (Studio.isOpen()) {
+        let reply = null;
+        try { reply = Studio.command(utterance); } catch (_) { reply = null; }
+        if (reply === null && Studio.hasImage() && /\b(what|which|who|where|how|why|is|are|does|do|can|any)\b/i.test(utterance)) {
+          Studio.askAbout(utterance); reply = true;
+        }
+        if (reply !== null) {
+          pause();
+          if (liveBubble && !liveBubble.committed) {
+            try { liveBubble.wrap.remove(); } catch (_) {}
+            liveBubble = null;
+          }
+          if (typeof reply === "string") {
+            if (state.ttsEnabled) speak(reply); else toast(reply, 2000);
+          }
+          return;
+        }
+      }
+
+      const now = Date.now();
+      if (typeof isSpeaking === "function" && isSpeaking()) {
+        if (typeof stopSpeaking === "function") stopSpeaking();
+      }
+      if (state.status === "SPEAKING") {
+        setStatus("LISTENING...");
+      }
+      if (utterance === lastSent && now - lastSentAt < 1200) {
+        if (wantListening && !paused) startWatchdog();
+        return;
+      }
+
+      // Unblock busy state if previous turn settled
+      state.busy = false;
+
+      isCommitting = true;
+      lastSent = utterance;
+      lastSentAt = now;
+
+      // Solidify user bubble
+      if (liveBubble && liveBubble.bubble) {
+        liveBubble.bubble.style.opacity = "1";
+        liveBubble.bubble.textContent = utterance;
+        liveBubble.committed = true;
+      }
+
+      // Keep Aurora in voice hero position if in voice-mode; otherwise ignite text stage
+      if (!document.body.classList.contains("voice-mode")) ignite();
+
+      // Pause recognizer while processing/speaking
+      pause();
+
+      sendMessage(utterance);
+    } catch (err) {
+      console.error("[speech] commit error:", err);
+      if (wantListening && !paused) startWatchdog();
+    } finally {
+      setTimeout(() => { isCommitting = false; }, 350);
     }
-    lastSent = utterance; lastSentAt = now;
-    sendMessage(utterance);
   }
   const MEDIA_WORDS = /\b(aurora|pause|stop|resume|play|next|skip|previous|go back|louder|quieter|volume|mute|unmute|close|hide|show|video|playlist|open|search|find|remind|call|text|email)\b/i;
   let mediaHintAt = 0;
@@ -149,67 +188,192 @@ const Speech = (() => {
     r.onstart = () => { if (!state.busy && state.status !== "SPEAKING") setStatus("LISTENING..."); };
 
     r.onresult = (ev) => {
-      // Never transcribe Aurora's own voice coming back through the speakers,
-      // and never start a second turn on top of one already in flight.
-      if (state.busy || state.status === "SPEAKING") { finalText = ""; lastInterim = ""; return; }
-
-      let interim = "";
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const chunk = ev.results[i][0].transcript;
-        if (ev.results[i].isFinal) finalText += chunk + " "; else interim += chunk;
+      if (typeof isAuthenticated === "function" && !isAuthenticated()) {
+        stop();
+        return;
       }
-      lastInterim = interim;
-      const shown = (finalText + interim).trim();
+      // If Aurora is currently speaking and user speaks, stop speaking so user can take turn
+      if (typeof isSpeaking === "function" && isSpeaking()) {
+        if (typeof stopSpeaking === "function") stopSpeaking();
+      }
+      if (isCommitting || state.busy) {
+        finalText = ""; lastInterim = ""; return;
+      }
+
+      let finalStr = "";
+      let interimStr = "";
+      let hasFinal = false;
+
+      for (let i = 0; i < ev.results.length; i++) {
+        const item = ev.results[i];
+        if (!item || !item[0]) continue;
+        const chunk = item[0].transcript || "";
+        if (item.isFinal) {
+          finalStr += chunk + " ";
+          hasFinal = true;
+        } else {
+          interimStr += chunk;
+        }
+      }
+      finalText = finalStr;
+      lastInterim = interimStr;
+      const shown = (finalStr + interimStr).replace(/\s+/g, " ").trim();
       if (shown) {
-        ignite();                       // speech detected: leave the launch lens
+        if (!document.body.classList.contains("stage-live") || document.body.classList.contains("voice-mode")) {
+          if (typeof enterVoiceMode === "function") enterVoiceMode();
+        }
+        if (typeof setVoiceDisplay === "function" && document.body.classList.contains("voice-mode")) {
+          setVoiceDisplay({ user: shown });
+        }
         if (!liveBubble) liveBubble = renderUser(shown, true);
         else { liveBubble.bubble.textContent = shown; scrollDown(); }
+        if (typeof updateSend === "function") updateSend();
+
+        const norm = shown.replace(/[^\w]/g, "").toLowerCase();
+        const prevNorm = lastSeenText.replace(/[^\w]/g, "").toLowerCase();
+
+        if (norm !== prevNorm) {
+          lastSeenText = shown;
+          lastSpeechAt = Date.now();
+          clearTimeout(silenceTimer);
+          silenceTimer = setTimeout(() => commit(false), SILENCE_TIMEOUT_MS);
+        } else {
+          if (!lastSpeechAt) lastSpeechAt = Date.now();
+          if (!silenceTimer) silenceTimer = setTimeout(() => commit(false), SILENCE_TIMEOUT_MS);
+        }
+
+        if (hasFinal) {
+          clearTimeout(silenceTimer);
+          silenceTimer = setTimeout(() => commit(false), 220);
+        }
       }
-      clearTimeout(silenceTimer);
-      silenceTimer = setTimeout(commit, endpointDelay(shown));
     };
 
     r.onerror = (ev) => {
+      console.warn("[speech] recognizer error:", ev.error);
       if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
         wantListening = false; setStatus("IDLE");
-        toast("Microphone blocked — use the keyboard button to type.", 4200);
+        toast("Microphone blocked — check browser permissions or use typing.", 4200);
+      } else if (ev.error === "audio-capture") {
+        wantListening = false; setStatus("IDLE");
+        toast("No microphone was detected on this device.", 3500);
+      } else if (ev.error === "no-speech") {
+        if (hasUtterance()) {
+          commit(false);
+        }
       }
     };
 
     r.onend = () => {
+      if (isCommitting || paused) return;
+      if (hasUtterance()) {
+        commit(false);
+        return;
+      }
       if (wantListening && !paused) {
-        try { r.start(); } catch (_) { setTimeout(() => { try { r.start(); } catch (_) {} }, 320); }
+        setTimeout(() => {
+          if (!wantListening || paused || isCommitting) return;
+          try {
+            r.start();
+          } catch (_) {
+            try {
+              rec = build();
+              if (rec) rec.start();
+            } catch (_) {}
+          }
+        }, 150);
       } else if (state.status === "LISTENING...") setStatus("IDLE");
     };
     return r;
   }
 
-  function start() {
+  function start(isManual = false) {
     if (!supported) return false;
-    if (!rec) rec = build();
+    if (typeof isAuthenticated === "function" && !isAuthenticated()) {
+      stop();
+      return false;
+    }
+    isCommitting = false;
+    if (isManual) {
+      try { if (typeof VoiceQueue !== "undefined") VoiceQueue.reset(); } catch (_) {}
+      state.busy = false;
+    }
     wantListening = true; paused = false;
-    try { rec.start(); } catch (_) {}
+    manualListening = !!isManual;
+    clearTimeout(silenceTimer);
+    silenceTimer = null;
+    finalText = ""; lastInterim = ""; lastSeenText = ""; lastSpeechAt = 0;
+    startWatchdog();
+    try {
+      if (!rec) rec = build();
+      rec.start();
+    } catch (_) {
+      try {
+        rec = build();
+        rec.start();
+      } catch (err) {
+        console.warn("[speech] start error:", err);
+      }
+    }
     return true;
   }
   function stop() {
-    wantListening = false; clearTimeout(silenceTimer); finalText = ""; lastInterim = "";
+    stopWatchdog();
+    if (hasUtterance()) {
+      commitNow();
+      return;
+    }
+    wantListening = false; manualListening = false; paused = false; isCommitting = false;
+    clearTimeout(silenceTimer);
+    silenceTimer = null;
+    finalText = ""; lastInterim = ""; lastSeenText = ""; lastSpeechAt = 0;
+    if (liveBubble && !liveBubble.committed) {
+      try { liveBubble.wrap.remove(); } catch (_) {}
+      liveBubble = null;
+    }
     if (rec) { try { rec.stop(); } catch (_) {} }
     if (state.status === "LISTENING...") setStatus("IDLE");
+    if (typeof updateSend === "function") updateSend();
   }
   function pause() {
-    paused = true; clearTimeout(silenceTimer);
-    finalText = ""; lastInterim = "";
-    // abort(), not stop(): stop() flushes the audio still in the recogniser as
-    // final results, which arrive while Aurora is answering and queue up a
-    // duplicate turn the moment listening resumes.
+    paused = true;
+    stopWatchdog();
+    clearTimeout(silenceTimer);
+    silenceTimer = null;
+    finalText = ""; lastInterim = ""; lastSeenText = ""; lastSpeechAt = 0;
     if (rec) { try { rec.abort(); } catch (_) {} }
+    if (typeof updateSend === "function") updateSend();
   }
   function resume() {
+    isCommitting = false;
+    if (typeof isAuthenticated === "function" && !isAuthenticated()) {
+      wantListening = false;
+      paused = false;
+      if (rec) { try { rec.abort(); } catch (_) {} }
+      setStatus("IDLE");
+      return;
+    }
     if (!wantListening) { if (state.status !== "SPEAKING") setStatus("IDLE"); return; }
-    paused = false; finalText = ""; lastInterim = "";
+    paused = false;
+    finalText = ""; lastInterim = ""; lastSeenText = ""; lastSpeechAt = 0;
     clearTimeout(silenceTimer);
-    if (!rec) rec = build();
-    try { rec.start(); } catch (_) { setTimeout(() => { try { rec.start(); } catch (_) {} }, 300); }
+    silenceTimer = null;
+    startWatchdog();
+    try {
+      if (!rec) rec = build();
+      rec.start();
+    } catch (_) {
+      try {
+        rec = build();
+        rec.start();
+      } catch (err) {
+        setTimeout(() => {
+          if (wantListening && !paused && !isCommitting) {
+            try { rec = build(); rec.start(); } catch (_) {}
+          }
+        }, 200);
+      }
+    }
   }
 
   /** Switching language needs a fresh recogniser; the old one keeps its lang. */
@@ -219,10 +383,10 @@ const Speech = (() => {
     const was = wantListening;
     if (rec) { try { rec.abort(); } catch (_) {} }
     rec = null;
-    if (was) start();
+    if (was) start(manualListening);
   }
 
-  return { start, stop, pause, resume, setLang, supported, isListening: () => wantListening };
+  return { start, stop, pause, resume, setLang, supported, isListening: () => wantListening, hasUtterance, commitNow };
 })();
 
 /* ═══════════════════════════════════════════════════════════════════════════

@@ -8,32 +8,36 @@ one thing, start with [the loop](#the-loop).
 
 ## The shape of it
 
-```
-                   browser (plain HTML/CSS/JS, one script per feature)
-                                      │  fetch / SSE / <audio>
- ┌────────────────────────────────────┼────────────────────────────────────┐
- │  FastAPI                           ▼                                     │
- │   api/*  one router per feature, Pydantic bodies     ← thin: parse, call │
- │                    │                                                     │
- │                    ▼                                                     │
- │                 agent.py           ← perceive · route · retrieve ·       │
- │                    │                 compose · act · learn               │
- │      ┌─────────────┼──────────────┬─────────────┬──────────┐             │
- │      ▼             ▼              ▼             ▼          ▼             │
- │   router       planner.py       prompt         llm       memory          │
- │   experts    ↕ tools.py (14)   (context)    (failover)   learning        │
- │              ↕ skills/* ─── the code the tools actually run              │
- │      └─────────────┴─────────────┴──────────────┴─────────────┘          │
- │                                   ▼                                      │
- │                        db/ (all SQL)  →  agent_memory.db                 │
- └──────────────────────────────────────────────────────────────────────────┘
+ ```
+                  browser (plain HTML/CSS/JS, one script per feature)
+                                     │  fetch + X-Aurora-CSRF / SSE / <audio>
+ ┌───────────────────────────────────┼────────────────────────────────────┐
+ │  FastAPI                          ▼                                     │
+ │   app.py   HTTP guard (auth + CSRF + cache-control headers)             │
+ │   api/*    thin routers per feature, Pydantic schemas                   │
+ │     │                                                                   │
+ │     ├──▶  accounts.py ◀── otp.py (allowlist + 6-digit email/SMS/console)│
+ │     │                 ◀── oauth.py (Google/Apple login + media links)   │
+ │     │                 ◀── security.py (scrypt, Fernet, PKCE, rate limit)│
+ │     │                                                                   │
+ │     └──▶  agent.py       ← perceive · shortcut · route · retrieve ·     │
+ │             │              compose · act · self-check · learn           │
+ │     ┌───────┼──────────────┬─────────────┬──────────┐                   │
+ │     ▼       ▼              ▼             ▼          ▼                   │
+ │  router  planner.py     prompt          llm       memory                │
+ │  experts↕ tools.py (14) (context)   (failover)   learning               │
+ │         ↕ skills/* ─── what the tools actually run                      │
+ │     └───────┴──────────────┴──────────────┴──────────┘                  │
+ │                            ▼                                            │
+ │                  db/ (all SQL, WAL, per-user scoped) → agent_memory.db  │
+ └─────────────────────────────────────────────────────────────────────────┘
 ```
 
 Dependencies point downwards only:
 
 ```
-config → db → llm → experts/router → memory/learning → skills
-      → tools → planner → prompt → agent → api → app
+config → db → security → otp/oauth → accounts
+      ↘ llm → experts/router → memory/learning → skills → tools → planner → prompt → agent → api → app
 ```
 
 No cycles. That is not tidiness for its own sake: it is what lets you open
@@ -409,11 +413,20 @@ never text the agent read on a page.
 
 Two different questions, kept apart on purpose.
 
-**Tests** ask *does the machinery work* — 205 of them, no network, ~2s:
+**Tests** ask *does the machinery work* — **226** tests across unit, API, auth, OTP/OAuth security, isolation, planner, critic, and agent loop, no network, ~6s:
 
 ```bash
-.venv/bin/python -m pytest -q
+.venv/bin/python -m pytest tests/ -q
 ```
+
+### Authentication, Verification & Tenant Isolation Architecture
+
+Aurora uses a **fail-closed, single-capsule 2-step authentication flow**:
+
+1. **Step 1 (Identity Claim)**: User provides an email, mobile number, or authenticates with Google/Apple OAuth (`aurora/oauth.py`).
+2. **Allowlist Gate (`aurora/otp.py`)**: Only emails matching `AURORA_AUTHORIZED_EMAILS` / `authorized_emails` or phones matching `AURORA_AUTHORIZED_PHONES` / `authorized_phones` pass (`403 Forbidden` otherwise). Even after Google or Apple verifies an identity, unauthorized accounts are stopped before any session is created.
+3. **Step 2 (Mandatory 6-Digit Verification Code)**: Every entry requires a short-lived hashed 6-digit OTP (`SMTP_*`, Twilio SMS `TWILIO_*`, or local Aurora server console fallback), rate-limited to prevent brute-force guessing.
+4. **HttpOnly Sessions + CSRF + Per-User Isolation**: Verified logins receive an HttpOnly session cookie (stored as a SHA-256 digest in SQLite) and an `X-Aurora-CSRF` token checked in middleware on all mutating `/api/*` calls. Every user table (`chat_sessions`, `conversation_history`, `memories`, `reminders`, `goals`, `documents`, `standing_advice`, `agent_rules`, `learning_signals`, `user_connectors`) filters cleanly by `user_id`.
 
 They cover the decisions that fail *quietly*: routing (including every case
 that was once wrong), the deterministic skills, the grounding guards, the

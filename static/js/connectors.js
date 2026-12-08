@@ -20,18 +20,26 @@ function paintConnectors() {
 
 async function loadConnectors() {
   try {
-    const list = await (await fetch(API + "/api/connectors")).json();
-    const web = list.find((c) => c.id === "web");
+    const [list, acctData] = await Promise.all([
+      fetch(API + "/api/connectors").then((r) => (r.ok ? r.json() : [])),
+      fetch(API + "/api/accounts/connectors").then((r) => (r.ok ? r.json() : { connectors: [] })),
+    ]);
+    const web = (list || []).find((c) => c.id === "web");
     state.webOn = !!(web && web.enabled);
     state.webEngine = (web && web.engine) || "";
-  } catch (_) { /* leave it off */ }
+    const map = {};
+    ((acctData && acctData.connectors) || []).forEach((c) => { map[c.provider] = c; });
+    state.mediaConnectors = map;
+  } catch (_) { /* leave off */ }
   paintConnectors();
+  if (typeof Dock !== "undefined" && Dock.syncAccounts) Dock.syncAccounts();
+  if (typeof settingsOpen !== "undefined" && settingsOpen && typeof buildSettings === "function") buildSettings();
 }
 
 async function setConnector(id, on) {
   try {
     const res = await fetch(API + "/api/connectors/" + id, {
-      method: "PUT", headers: { "Content-Type": "application/json" },
+      method: "PUT", headers: csrfHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ enabled: on }),
     });
     if (!res.ok) throw new Error(String(res.status));
@@ -40,6 +48,61 @@ async function setConnector(id, on) {
   paintConnectors();
   toast(state.webOn ? "Web search is on: every question will be searched"
                     : "Web search is off", 2200);
+}
+
+async function connectMediaAccount(provider, email) {
+  const res = await fetch(API + "/api/accounts/connectors/" + encodeURIComponent(provider) + "/connect", {
+    method: "POST",
+    headers: csrfHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ email: (email || "").trim() }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    toast(data.detail || "Could not connect " + provider + ".", 2400);
+    return null;
+  }
+  const map = {};
+  (data.connectors || []).forEach((c) => { map[c.provider] = c; });
+  state.mediaConnectors = map;
+  if (typeof Dock !== "undefined" && Dock.syncAccounts) Dock.syncAccounts();
+  if (typeof buildSettings === "function" && settingsOpen) buildSettings();
+  const c = data.connector || map[provider];
+  if (c) toast(c.name + " linked to " + c.account_email, 2200);
+  return c;
+}
+
+async function disconnectMediaAccount(provider) {
+  const res = await fetch(API + "/api/accounts/connectors/" + encodeURIComponent(provider) + "/disconnect", {
+    method: "POST",
+    headers: csrfHeaders(),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    toast(data.detail || "Could not disconnect.", 2200);
+    return false;
+  }
+  const map = {};
+  (data.connectors || []).forEach((c) => { map[c.provider] = c; });
+  state.mediaConnectors = map;
+  if (typeof Dock !== "undefined" && Dock.syncAccounts) Dock.syncAccounts();
+  if (typeof buildSettings === "function" && settingsOpen) buildSettings();
+  const label = (data.connector && data.connector.name) || provider;
+  toast(label + " disconnected — standalone playback active.", 2400);
+  return true;
+}
+
+async function startMediaOAuth(provider) {
+  try {
+    const res = await fetch(API + "/api/accounts/connectors/" + encodeURIComponent(provider) + "/oauth/start");
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.mode === "redirect" && data.auth_url) {
+      window.open(data.auth_url, "_blank", "noopener");
+      return { redirected: true };
+    }
+    return data;
+  } catch (_) {
+    return { oauth_configured: false, mode: "link_prompt" };
+  }
 }
 
 $("webChip").addEventListener("click", () => setConnector("web", false));

@@ -69,7 +69,7 @@ async function loadMemories() {
     del.setAttribute("aria-label", "Forget this");
     del.innerHTML = TRASH;
     del.addEventListener("click", async () => {
-      try { await fetch(API + "/api/memory/" + m.id, { method: "DELETE" }); } catch (_) {}
+      try { await fetch(API + "/api/memory/" + m.id, { method: "DELETE", headers: csrfHeaders() }); } catch (_) {}
       loadMemories();
     });
     row.append(body, del);
@@ -115,7 +115,7 @@ async function loadStanding() {
       tick.title = "Done — stop watching this";
       tick.addEventListener("click", async (e) => {
         e.stopPropagation();
-        try { await fetch(API + "/api/standing/" + it.id + "/close", { method: "POST" }); }
+        try { await fetch(API + "/api/standing/" + it.id + "/close", { method: "POST", headers: csrfHeaders() }); }
         catch (_) {}
         loadStanding();
       });
@@ -139,6 +139,7 @@ async function loadStanding() {
    advice nobody follows up on is decoration.
    ═══════════════════════════════════════════════════════════════════════ */
 let remRaised = new Set();
+let remDueTimer = null;
 
 async function loadReminders(announce) {
   const wrap = $("remWrap"), host = $("remList"), badge = $("remDue");
@@ -157,7 +158,17 @@ async function loadReminders(announce) {
   host.innerHTML = "";
   const due = new Set(data.due || []);
 
+  if (remDueTimer) { clearTimeout(remDueTimer); remDueTimer = null; }
+  let soonestMs = Infinity;
+  const nowMs = Date.now();
+
   items.forEach((r) => {
+    if (!due.has(r.id) && r.due_at) {
+      const dueMs = new Date(String(r.due_at).replace(" ", "T")).getTime();
+      if (isFinite(dueMs) && dueMs > nowMs) {
+        soonestMs = Math.min(soonestMs, dueMs - nowMs + 600);
+      }
+    }
     const row = document.createElement("div");
     row.className = "rem-row" + (due.has(r.id) ? " due" : "");
     const main = document.createElement("div");
@@ -173,13 +184,19 @@ async function loadReminders(announce) {
     tick.title = "Mark done";
     tick.addEventListener("click", async (e) => {
       e.stopPropagation();
-      try { await fetch(API + "/api/reminders/" + r.id + "/done", { method: "POST" }); }
+      try { await fetch(API + "/api/reminders/" + r.id + "/done", { method: "POST", headers: csrfHeaders() }); }
       catch (_) {}
       loadReminders(false);
     });
     row.append(main, tick);
     host.appendChild(row);
   });
+
+  if (isFinite(soonestMs) && soonestMs <= 3600000) {
+    remDueTimer = setTimeout(() => {
+      if (typeof isAuthenticated === "function" && isAuthenticated()) loadReminders(true);
+    }, Math.max(1000, soonestMs));
+  }
 
   // Raise anything that has come due, once per session, in the conversation
   // itself — a reminder buried in a collapsed sidebar has not reminded anyone.
@@ -241,7 +258,7 @@ async function loadGoals(announce) {
       e.stopPropagation();
       now.disabled = true; now.textContent = "\u2026";
       try {
-        const r = await fetch(API + "/api/goals/" + g.id + "/run", { method: "POST" });
+        const r = await fetch(API + "/api/goals/" + g.id + "/run", { method: "POST", headers: csrfHeaders() });
         if (!r.ok) toast((await r.json()).detail || "Could not check in just now.");
       } catch (_) {}
       loadGoals(true);
@@ -252,7 +269,7 @@ async function loadGoals(announce) {
     stop.title = "Stop following up";
     stop.addEventListener("click", async (e) => {
       e.stopPropagation();
-      try { await fetch(API + "/api/goals/" + g.id, { method: "DELETE" }); } catch (_) {}
+      try { await fetch(API + "/api/goals/" + g.id, { method: "DELETE", headers: csrfHeaders() }); } catch (_) {}
       loadGoals(false);
     });
     row.append(main, now, stop);
@@ -271,7 +288,7 @@ async function loadGoals(announce) {
     if (state.ttsEnabled) speak(c.text);
     try {
       await fetch(API + "/api/goals/" + c.goal_id + "/seen", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: csrfHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ session_id: state.sessionId }),
       });
     } catch (_) {}
@@ -298,6 +315,7 @@ async function loadLibrary() {
       host.appendChild(empty);
       return;
     }
+    const frag = document.createDocumentFragment();
     data.documents.forEach((doc) => {
       const row = document.createElement("div");
       row.className = "lib-row";
@@ -321,14 +339,15 @@ async function loadLibrary() {
       kill.addEventListener("click", async (e) => {
         e.stopPropagation();
         try {
-          await fetch(API + "/api/library/" + doc.id, { method: "DELETE" });
+          await fetch(API + "/api/library/" + doc.id, { method: "DELETE", headers: csrfHeaders() });
           toast("Forgot " + doc.name, 1800);
         } catch (_) { toast("Could not remove that.", 2200); }
         loadLibrary();
       });
       row.append(main, kill);
-      host.appendChild(row);
+      frag.appendChild(row);
     });
+    host.appendChild(frag);
   } catch (_) { /* sidebar is not worth an error toast */ }
 }
 
@@ -340,12 +359,16 @@ function wireLibrary() {
     const file = e.target.files && e.target.files[0];
     e.target.value = "";
     if (!file) return;
-    host.insertAdjacentHTML("afterbegin",
-      '<div class="lib-busy" id="libBusy">Reading and indexing ' + file.name + '…</div>');
+    const prevBusy = $("libBusy"); if (prevBusy) prevBusy.remove();
+    const busyEl = document.createElement("div");
+    busyEl.className = "lib-busy";
+    busyEl.id = "libBusy";
+    busyEl.textContent = "Reading and indexing " + file.name + "…";
+    host.prepend(busyEl);
     try {
       const fd = new FormData();
       fd.append("file", file, file.name);
-      const res = await fetch(API + "/api/library", { method: "POST", body: fd });
+      const res = await fetch(API + "/api/library", { method: "POST", headers: csrfHeaders(), body: fd });
       const data = await res.json();
       if (!res.ok) toast(data.detail || "That file could not be kept.", 4000);
       else toast("Kept " + data.name + " — " + data.chunks + " passages indexed", 2600);

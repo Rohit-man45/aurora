@@ -10,7 +10,7 @@ import datetime as dt
 
 import pytest
 
-from aurora.skills.media import resolve_view
+from aurora.skills.media import _is_live_renderer, resolve_view
 from aurora.skills.references import reference_subject, wants_references
 from aurora.skills.reminders import parse_reminder
 from aurora.skills.web import wants_web
@@ -52,6 +52,10 @@ def test_not_every_sentence_is_a_reminder():
     ("play beautiful now by zedd", "music"),
     ("play some music", "music"),
     ("play a video about black holes", "youtube"),
+    ("play youtube video cats", "youtube"),
+    ("play video on youtube of space", "youtube"),
+    ("play spiderman youtube video", "youtube"),
+    ("play a youtube video", "youtube"),
     ("open wikipedia", "site"),
     ("search hanuman in wikipedia", "references"),
     ("pause", "player"),
@@ -61,6 +65,16 @@ def test_not_every_sentence_is_a_reminder():
 def test_view_intents(text, kind):
     got = resolve_view(text)
     assert got and got["kind"] == kind
+
+
+def test_youtube_query_extraction_and_live_detection():
+    assert resolve_view("play video on youtube of space")["query"] == "space"
+    assert resolve_view("play youtube video cats")["query"] == "cats"
+    assert resolve_view("play spiderman youtube video")["query"] == "spiderman"
+    assert _is_live_renderer('"style":"LIVE"', "") is True
+    assert _is_live_renderer('BADGE_STYLE_TYPE_LIVE_NOW', "12:00") is True
+    assert _is_live_renderer('"upcomingEventData":{}', "5:00") is True
+    assert _is_live_renderer('"publishedTimeText":{"simpleText":"2d ago"}', "4:20") is False
 
 
 @pytest.mark.parametrize("text", [
@@ -89,6 +103,10 @@ def test_view_does_not_fire_on_conversation(text):
     ("i have had a fever since yesterday", False),
     ("my knee has hurt since yesterday", False),
     ("what is the capital of france", False),
+    ("what is tomorrow", False),
+    ("what day is today", False),
+    ("which is the latest song", True),
+    ("which is the latest movie", True),
 ])
 def test_wants_web(text, expected):
     assert wants_web(text) is expected
@@ -117,3 +135,29 @@ def test_markdown_never_reaches_the_voice():
     assert not any(ch in said for ch in ("**", "`", "#", "](", "~~", "|"))
     assert "a, b." in said                 # a table row reads as its cells
     assert "item one." in said             # a bullet becomes its own sentence
+
+
+def test_system_instruction_includes_clock_and_think():
+    from aurora.prompt import build_system_instruction
+    from aurora.llm import candidate_models
+
+    plain = build_system_instruction([], expert="allrounder", think=False)
+    fast = build_system_instruction([], expert="allrounder", think=False, effort="fast")
+    med = build_system_instruction([], expert="allrounder", think=False, effort="medium")
+    deep = build_system_instruction([], expert="allrounder", think=True)
+    assert "CURRENT CLOCK:" in plain and "Tomorrow is " in plain
+    assert "DEEP THINK MODE IS ON." not in plain
+    assert "FAST CONVERSATIONAL MODE:" in fast
+    assert "MEDIUM BALANCED MODE:" in med
+    assert "DEEP THINK MODE IS ON." in deep
+    if candidate_models(effort="fast")[0].startswith("groq:"):
+        assert candidate_models(effort="fast")[0] == "groq:qwen/qwen3.8-27b"
+        assert candidate_models(effort="medium")[0] == "groq:openai/gpt-oss-20b"
+        assert candidate_models(effort="deep")[0] == "groq:openai/gpt-oss-120b"
+
+
+def test_fast_greeting_skips_web_and_speakable_drops_citation_numbers():
+    assert wants_web("hey how are you doing today?") is False
+    assert spoken_text("Paris is the capital [1].") == "Paris is the capital [1]."
+    from aurora.voice import speakable
+    assert speakable("Paris is the capital [1].") == "Paris is the capital."

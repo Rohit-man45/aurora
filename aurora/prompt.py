@@ -14,6 +14,7 @@ It is built from blocks, in this order:
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any, Dict, List, Optional
 
 from aurora.experts import CONSULT_FRAME, DEFAULT_EXPERT, EXPERTS, PROTOCOLS
@@ -68,10 +69,38 @@ WITHDRAWN_FRAME = (
 )
 
 STYLE = (
-    "Speak naturally and conversationally, as if talking out loud — no "
-    "markdown, no bullet lists, no emoji. Let the consultation stage set "
-    "the length: brief while you are still gathering, as long as it needs "
-    "to be when you are delivering an assessment or a plan."
+    "Speak like a warm, natural, sharp human in live conversation — use natural "
+    "contractions (I'm, you'll, that's), lead directly with the answer on the "
+    "very first phrase, and never write robotic filler or repeat the question back. "
+    "Do not use markdown formatting (no asterisks, hashtags, bullet punctuation, "
+    "bracketed [1] citations, or emoji) because every reply is read aloud. "
+    "Never claim to have created, updated, or scheduled a reminder, alarm, "
+    "recurring goal, or downloadable file unless a tool actually returned "
+    "confirmation in this turn. "
+    "Always infer the user's real intent even with typos or speech-to-text slips "
+    "(for example 'gat 6' means 'GTA 6', 'tommorrw' means 'tomorrow'). "
+    "Match your depth to the question: give rich, accurate, well-grounded facts, "
+    "names, and context when asked for explanations, history, music, movies, or "
+    "live info, and keep everyday voice chat brisk, fluid, and conversational."
+)
+
+FAST_STYLE = (
+    "FAST CONVERSATIONAL MODE: answer immediately in natural spoken cadence — "
+    "warm, direct, and engaging, getting straight to the point in 1-3 crisp "
+    "sentences for everyday chat, or clear concise detail for info questions."
+)
+
+MEDIUM_STYLE = (
+    "MEDIUM BALANCED MODE: think clearly before answering and give a "
+    "well-structured, informative, well-rounded explanation in natural spoken prose."
+)
+
+DEEP_THINK = (
+    "DEEP THINK MODE IS ON. Think carefully and systematically before answering. "
+    "Verify dates against the CURRENT CLOCK and claims against LIVE SOURCES. "
+    "Give a thorough, nuanced, authoritative, richly detailed answer covering "
+    "context, causes, key specifics, and helpful follow-through — while keeping "
+    "spoken-friendly prose without markdown symbols."
 )
 
 NO_RULES_YET = ("You have not learned any personalised rules yet; pay attention to the "
@@ -109,16 +138,51 @@ def rules_block(rules: List[Dict[str, Any]]) -> str:
             f"across past sessions: {rendered}.")
 
 
+def clock_block() -> str:
+    """Exact local date and time so date/day/tomorrow questions are always exact."""
+    now = dt.datetime.now()
+    tomorrow = now + dt.timedelta(days=1)
+    yesterday = now - dt.timedelta(days=1)
+    t_str = now.strftime("%I:%M %p").lstrip("0")
+    return (
+        f"CURRENT CLOCK: Today is {now.strftime('%A, %d %B %Y')} at {t_str}. "
+        f"Yesterday was {yesterday.strftime('%A, %d %B %Y')}. "
+        f"Tomorrow is {tomorrow.strftime('%A, %d %B %Y')}."
+    )
+
+
 def build_system_instruction(
     rules: List[Dict[str, Any]], has_image: bool = False, has_doc: bool = False,
     expert: str = DEFAULT_EXPERT, memories: Optional[List[Dict[str, Any]]] = None,
     sources: Optional[List[Dict[str, Any]]] = None,
     withdrawn: Optional[List[Dict[str, Any]]] = None,
     observations: Optional[List[Dict[str, Any]]] = None,
+    think: bool = False,
+    effort: Optional[str] = None,
+    user_name: str = "",
+    user_focus: str = "",
+    connected_accounts: Optional[Dict[str, Any]] = None,
 ) -> str:
     eid = expert_or_default(expert)
+    mode = (effort or ("deep" if think else "medium")).lower()
     # The persona is who they are; the protocol is how they actually consult.
-    parts = [EXPERTS[eid]["persona"], PROTOCOLS[eid], CONSULT_FRAME]
+    parts = [EXPERTS[eid]["persona"], PROTOCOLS[eid], CONSULT_FRAME, clock_block()]
+    if user_name:
+        focus_txt = f" Their main focus with Aurora is {user_focus}." if user_focus else ""
+        parts.append(
+            f"OWNER IDENTITY: You are speaking with your owner, {user_name}. "
+            f"Always remember their name and address them naturally when fitting.{focus_txt}"
+        )
+    if connected_accounts:
+        linked = [
+            f"{v['name']} ({v['account_email']})"
+            for v in connected_accounts.values() if v.get("connected")
+        ]
+        if linked:
+            parts.append(
+                "LINKED MEDIA ACCOUNTS: Active connected accounts: "
+                + ", ".join(linked) + ". Aurora can control and personalize music/video playback seamlessly for them."
+            )
     if memories:
         parts.append(memories_block(memories))
     if withdrawn:
@@ -133,6 +197,12 @@ def build_system_instruction(
         parts.append(DOC_GROUNDING)
     if rules:
         parts.append(rules_block(rules))
+    if think or mode == "deep":
+        parts.append(DEEP_THINK)
+    elif mode == "medium":
+        parts.append(MEDIUM_STYLE)
+    elif mode == "fast":
+        parts.append(FAST_STYLE)
     parts.append(STYLE)
     if not rules:
         parts.append(NO_RULES_YET)

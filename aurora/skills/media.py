@@ -10,6 +10,7 @@ import datetime as dt
 import html as html_mod
 import json
 import re
+import threading
 import time
 import urllib.parse
 import uuid
@@ -49,18 +50,35 @@ def _yt_simple(blob: str, key: str) -> str:
 _YT_CACHE: Dict[str, Tuple[float, List[Dict[str, str]]]] = {}
 
 
+def _is_live_renderer(tail: str, length: str) -> bool:
+    """Detect active live streams or upcoming premieres from YouTube result JSON."""
+    if not length:
+        return True
+    if '"style":"LIVE"' in tail or "BADGE_STYLE_TYPE_LIVE_NOW" in tail or '"isLive":true' in tail:
+        return True
+    if '"upcomingEventData"' in tail:
+        return True
+    if re.search(r'"text":\s*"\s*watching\s*"', tail, re.I):
+        return True
+    return False
+
+
 def youtube_search(query: str, limit: int = 6) -> List[Dict[str, str]]:
     """Top results for a query, read from YouTube's own results page.
 
     No API key: the page carries its results as JSON and the ids are right
     there. Only the query goes to YouTube, which is the same as typing it into
-    the site. Results are cached briefly so "next video" is free."""
+    the site. Live streams are filtered out unless the query asks for live,
+    and results are cached briefly so "next video" is free."""
     q = (query or "").strip()
     if not q:
         return []
-    hit = _YT_CACHE.get(q.lower())
+    wants_live = bool(re.search(r"\b(live|livestream|live stream|24/7)\b", q, re.I))
+    wants_shorts = bool(re.search(r"\bshorts?\b", q, re.I))
+    cache_key = f"{q.lower()}|{int(wants_live)}|{int(wants_shorts)}"
+    hit = _YT_CACHE.get(cache_key)
     if hit and time.time() - hit[0] < 600:
-        return hit[1]
+        return hit[1][:limit]
     import httpx
 
     try:
@@ -69,7 +87,9 @@ def youtube_search(query: str, limit: int = 6) -> List[Dict[str, str]]:
                             params={"search_query": q}).text
     except Exception:
         return []
-    out: List[Dict[str, str]] = []
+    regular: List[Dict[str, str]] = []
+    shorts: List[Dict[str, str]] = []
+    live_items: List[Dict[str, str]] = []
     seen = set()
     hits = list(_YT_ID.finditer(page))
     for n, m in enumerate(hits):
@@ -94,9 +114,13 @@ def youtube_search(query: str, limit: int = 6) -> List[Dict[str, str]]:
                 desc = "".join(r.get("text", "") for r in json.loads(snip.group(1)))
             except Exception:
                 desc = ""
-        out.append({
+        title_str = json.loads('"' + title.group(1) + '"') if title else "Video"
+        is_live = _is_live_renderer(tail, length)
+        is_short = ("/shorts/" in tail or '"overlayStyle":"SHORTS"' in tail
+                    or "#shorts" in title_str.lower())
+        item = {
             "id": vid,
-            "title": json.loads('"' + title.group(1) + '"') if title else "Video",
+            "title": title_str,
             "channel": json.loads('"' + chan.group(1) + '"') if chan else "",
             "length": length,
             "views": views,
@@ -107,13 +131,28 @@ def youtube_search(query: str, limit: int = 6) -> List[Dict[str, str]]:
             # nocookie: no tracking until played. enablejsapi: the page hears
             # "embedding disabled" errors and skips on. controls=0: own controls.
             "embed": (f"https://www.youtube-nocookie.com/embed/{vid}?autoplay=1&rel=0&enablejsapi=1"
-                      f"&playsinline=1&controls=0&modestbranding=1&iv_load_policy=3&disablekb=1&fs=0"),
+                      f"&playsinline=1&controls=0&modestbranding=1&iv_load_policy=3&fs=1"),
             "watch": f"https://www.youtube.com/watch?v={vid}",
-        })
-        if len(out) >= limit:
-            break
-    _YT_CACHE[q.lower()] = (time.time(), out)
-    return out
+        }
+        if is_live:
+            live_items.append(item)
+        elif is_short:
+            shorts.append(item)
+        else:
+            regular.append(item)
+
+    if wants_live:
+        combined = live_items + regular + shorts
+    elif wants_shorts:
+        combined = shorts + regular + live_items
+    else:
+        combined = regular + shorts
+        if not combined:
+            combined = live_items
+
+    out = combined[:max(limit, 12)]
+    _YT_CACHE[cache_key] = (time.time(), out)
+    return out[:limit]
 
 
 _FRAME_BLOCK = re.compile(r"frame-ancestors\s+([^;]+)", re.I)
@@ -199,13 +238,23 @@ VIEW_NOT = re.compile(
     r"(?:can|could|may|shall|will|would|do|did|does) (?:i|we|you|he|she|they|my|kids?|children) play|"
     r"what (?:should|can|could|do) (?:i|we|you|they|kids?) play)\b", re.I)
 
+_V_YT_ON_OF = re.compile(
+    r"\b(?:play|put on|watch|find|show(?:\s+me)?|search(?:\s+for)?|open)\s+"
+    r"(?:the\s+|a\s+|some\s+|any\s+)?(?:(?:youtube|yt)\s+)?(?:video|videos|clip|clips)\s+"
+    r"(?:on|from|in)\s+(?:youtube|yt)\s+(?:of|about|for|on)\s+(.+?)\s*$", re.I)
 _V_YT_WHAT = re.compile(
-    r"\b(?:play|put on|watch|find|show me|search for|search)\s+"
-    r"(?:the\s+|a\s+|some\s+)?(?:video\s+(?:of|about|for)\s+|yt\s+video\s+(?:of|about|for)\s+)?"
-    r"(.+?)\s+(?:on|from|in)\s+(?:youtube|yt)\b", re.I)
+    r"\b(?:play|put on|watch|find|show(?:\s+me)?|search(?:\s+for)?)\s+"
+    r"(?:the\s+|a\s+|some\s+|any\s+)?(?:(?:youtube|yt)\s+)?(?:(?:video|videos|clip|clips)\s+(?:of|about|for)\s+)?"
+    r"(.+?)\s+(?:on|from|in)\s+(?:youtube|yt)\s*$", re.I)
 _V_YT_LEAD = re.compile(
-    r"\b(?:play|show(?:\s+me)?|watch|find|open)\s+(?:a\s+|the\s+|some\s+)?"
-    r"(?:(?:youtube|yt)\s+)?(?:video|videos|clip)s?\s*(?:of|about|for|on)\s+(.+?)\s*$", re.I)
+    r"\b(?:play|put on|show(?:\s+me)?|watch|find|open|search(?:\s+for)?)\s+"
+    r"(?:a\s+|the\s+|some\s+|any\s+)?"
+    r"(?:(?:youtube|yt)\s+(?:video|videos|clip|clips)(?:\s+(?:of|about|for|on))?(?:\s+(.+))?|"
+    r"(?:video|videos|clip|clips)\s+(?:of|about|for|on)\s+(.+?))\s*$", re.I)
+_V_YT_TAIL = re.compile(
+    r"\b(?:play|put on|show(?:\s+me)?|watch|find|open)\s+"
+    r"(?:a\s+|the\s+|some\s+|any\s+)?(.+?)\s+"
+    r"(?:(?:youtube|yt)\s+)?(?:video|videos|clip|clips)\s*$", re.I)
 _V_YT_OPEN = re.compile(r"\b(?:open|go to|show)\s+(?:youtube|yt)\s*$", re.I)
 _V_REFS = re.compile(
     r"\b(?:show(?:\s+me)?|give(?:\s+me)?|find(?:\s+me)?|get(?:\s+me)?|any)\s+"
@@ -325,9 +374,13 @@ def resolve_view(text: str) -> Optional[Dict[str, Any]]:
     if m:
         return {"kind": "sms", "text": raw}
 
-    m = _V_YT_WHAT.search(raw) or _V_YT_LEAD.search(raw)
+    m = _V_YT_ON_OF.search(raw) or _V_YT_WHAT.search(raw) or _V_YT_LEAD.search(raw) or _V_YT_TAIL.search(raw)
     if m:
-        return {"kind": "youtube", "query": m.group(1).strip()}
+        q = next((g for g in m.groups() if g and g.strip()), "")
+        q = re.sub(r"^(?:a|the|some|any|youtube|yt|video|videos|clip|clips)\s+", "", q.strip(), flags=re.I).strip()
+        if not q or q.lower() in {"youtube", "yt", "video", "videos", "clip", "clips", "anything", "something", "random"}:
+            q = "amazing science and nature documentary"
+        return {"kind": "youtube", "query": q}
     if _V_YT_OPEN.search(raw):
         return {"kind": "site", "url": "https://www.youtube.com"}
 
@@ -366,6 +419,28 @@ _V_WATCHABLE = re.compile(
 
 
 _itunes_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_media_lock = threading.Lock()
+_MEDIA_HTTP: Any = None
+_MEDIA_CACHE_MAX = 256
+
+
+def _media_http() -> Any:
+    global _MEDIA_HTTP
+    if _MEDIA_HTTP is not None:
+        return _MEDIA_HTTP
+    import httpx
+    with _media_lock:
+        if _MEDIA_HTTP is None:
+            _MEDIA_HTTP = httpx.Client(timeout=8, follow_redirects=True)
+    return _MEDIA_HTTP
+
+
+def _cache_put(cache: Dict[str, Tuple[float, Any]], key: str, value: Any) -> None:
+    with _media_lock:
+        if len(cache) >= _MEDIA_CACHE_MAX:
+            oldest = min(cache, key=lambda k: cache[k][0])
+            cache.pop(oldest, None)
+        cache[key] = (time.time(), value)
 
 
 def itunes_lookup(query: str) -> Optional[Dict[str, Any]]:
@@ -376,14 +451,13 @@ def itunes_lookup(query: str) -> Optional[Dict[str, Any]]:
     q = (query or "").strip()
     if not q:
         return None
-    hit = _itunes_cache.get(q.lower())
+    with _media_lock:
+        hit = _itunes_cache.get(q.lower())
     if hit and time.time() - hit[0] < 3600:
         return hit[1]
     try:
-        import httpx
-        resp = httpx.get("https://itunes.apple.com/search",
-                         params={"term": q, "media": "music", "entity": "song", "limit": 6},
-                         timeout=8)
+        resp = _media_http().get("https://itunes.apple.com/search",
+                                 params={"term": q, "media": "music", "entity": "song", "limit": 6})
         rows = resp.json().get("results") or [] if resp.status_code == 200 else []
     except Exception:
         rows = []
@@ -424,7 +498,7 @@ def itunes_lookup(query: str) -> Optional[Dict[str, Any]]:
     }
     # The older name, kept for anything still reading it.
     track["queue"] = [brief(x) for x in rows[:6] if x.get("previewUrl")]
-    _itunes_cache[q.lower()] = (time.time(), track)
+    _cache_put(_itunes_cache, q.lower(), track)
     return track
 
 
@@ -473,15 +547,14 @@ def genre_top(genre: str, skip_artist: str = "") -> List[Dict[str, Any]]:
     if not gid:
         return []
     key = str(gid)
-    hit = _genre_cache.get(key)
+    with _media_lock:
+        hit = _genre_cache.get(key)
     if hit and time.time() - hit[0] < 6 * 3600:
         rows = hit[1]
     else:
         rows = []
         try:
-            import httpx
-            resp = httpx.get(f"https://itunes.apple.com/us/rss/topsongs/genre={gid}/limit=25/json",
-                             timeout=8, follow_redirects=True)
+            resp = _media_http().get(f"https://itunes.apple.com/us/rss/topsongs/genre={gid}/limit=25/json")
             for e in (resp.json().get("feed") or {}).get("entry") or [] if resp.status_code == 200 else []:
                 preview = next((l.get("attributes", {}).get("href") for l in e.get("link") or []
                                 if isinstance(l, dict) and l.get("attributes", {}).get("rel") == "enclosure"), "")
@@ -497,7 +570,7 @@ def genre_top(genre: str, skip_artist: str = "") -> List[Dict[str, Any]]:
                 })
         except Exception:
             rows = []
-        _genre_cache[key] = (time.time(), rows)
+        _cache_put(_genre_cache, key, rows)
     seen, out = set(), []
     for r in rows:
         head = (r["artist"] or "").split("&")[0].split(",")[0].strip().lower()
@@ -519,20 +592,20 @@ def artist_top(artist_id: Any, skip_title: str = "") -> List[Dict[str, Any]]:
     if not artist_id:
         return []
     key = str(artist_id)
-    hit = _artist_cache.get(key)
+    with _media_lock:
+        hit = _artist_cache.get(key)
     if hit and time.time() - hit[0] < 6 * 3600:
         rows = hit[1]
     else:
         try:
-            import httpx
-            resp = httpx.get("https://itunes.apple.com/lookup",
-                             params={"id": key, "entity": "song", "limit": 12}, timeout=8)
+            resp = _media_http().get("https://itunes.apple.com/lookup",
+                                     params={"id": key, "entity": "song", "limit": 12})
             rows = [x for x in (resp.json().get("results") or [])
                     if x.get("wrapperType") == "track" and x.get("previewUrl")] \
                 if resp.status_code == 200 else []
         except Exception:
             rows = []
-        _artist_cache[key] = (time.time(), rows)
+        _cache_put(_artist_cache, key, rows)
     out = []
     for x in rows:
         if skip_title and (x.get("trackName") or "").lower() == skip_title.lower():
@@ -700,15 +773,58 @@ def draft_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
             "say": f"{what} draft{(' to ' + to) if to else ''} ready — I have not sent it."}
 
 
-def youtube_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+def _fix_media_query(q: str) -> str:
+    """Repair obvious speech-to-text typos (e.g. 'gat 6' -> 'GTA 6') when a raw
+    YouTube search returns zero hits."""
+    try:
+        from aurora.llm import fastest_model, run_model
+
+        fixed, _ = run_model(
+            fastest_model(),
+            f"Fix any typos or speech-to-text mistakes in this YouTube search query and return ONLY the corrected search query (no quotes, no explanation): {q}",
+            temperature=0.0,
+        )
+        cleaned = (fixed or "").strip().strip("\"'")
+        return cleaned if cleaned and cleaned.lower() != q.lower() and len(cleaned) < 120 else ""
+    except Exception:
+        return ""
+
+
+def _linked_account(user_id: Optional[int], provider: str) -> Optional[Dict[str, Any]]:
+    if not user_id:
+        return None
+    try:
+        from aurora import accounts
+        info = accounts.connector_map(user_id).get(provider)
+        if info and info.get("connected"):
+            return {
+                "provider": provider,
+                "name": info["name"],
+                "email": info["account_email"],
+                "account_name": info["account_name"],
+                "mode": info["mode"],
+            }
+    except Exception:
+        pass
+    return None
+
+
+def youtube_view(req: Dict[str, Any], session_id: str, user_id: Optional[int] = None) -> Dict[str, Any]:
     q = req.get("query") or ""
     results = youtube_search(q, limit=10)
+    if not results and q:
+        fixed = _fix_media_query(q)
+        if fixed:
+            results = youtube_search(fixed, limit=10)
+            if results:
+                q = fixed
     if not results:
         return {"kind": "youtube", "ok": False, "say": f"I could not find {q} on YouTube just now."}
     first = results[0]
+    acct = _linked_account(user_id, "youtube")
     say = f"Here is {first['title']}" + (f" by {first['channel']}." if first["channel"] else ".")
     return {"kind": "youtube", "ok": True, "query": q, "results": results,
-            "current": first, "say": say}
+            "current": first, "account": acct, "say": say}
 
 
 # Label uploads (VEVO, "Official", "Records") nearly always refuse to play
@@ -733,7 +849,7 @@ def _song_videos(track: Dict[str, Any], query: str) -> List[Dict[str, Any]]:
             return []
 
 
-def music_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+def music_view(req: Dict[str, Any], session_id: str, user_id: Optional[int] = None) -> Dict[str, Any]:
     """A song. The player card is built from the real track on iTunes (title,
     artist, artwork, a preview that always plays), with YouTube uploads to
     play it in full."""
@@ -753,9 +869,10 @@ def music_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
     links = {"spotify": "https://open.spotify.com/search/" + quoted,
              "apple": (track or {}).get("apple") or "https://music.apple.com/search?term=" + quoted,
              "ytmusic": "https://music.youtube.com/search?q=" + quoted}
+    acct = _linked_account(user_id, "spotify")
     return {"kind": "music", "ok": True, "query": q, "results": results,
             "current": results[0] if results else None, "track": track,
-            "links": links, "say": f"Playing {name}."}
+            "links": links, "account": acct, "say": f"Playing {name}."}
 
 
 def search_view(req: Dict[str, Any], session_id: str) -> Dict[str, Any]:
@@ -792,10 +909,13 @@ VIEWERS = {
 }
 
 
-def view_payload(req: Dict[str, Any], session_id: str = "") -> Dict[str, Any]:
+def view_payload(req: Dict[str, Any], session_id: str = "", *, user_id: Optional[int] = None) -> Dict[str, Any]:
     """Turn a viewer request ("play X", "open Y", "add Z to my calendar")
     into what the panel shows and what Aurora says."""
-    viewer = VIEWERS.get(req.get("kind"))
+    kind = req.get("kind")
+    viewer = VIEWERS.get(kind)
     if viewer is None:
-        return {"kind": req.get("kind"), "ok": False, "say": "I cannot show that."}
+        return {"kind": kind, "ok": False, "say": "I cannot show that."}
+    if kind in ("youtube", "music"):
+        return viewer(req, session_id, user_id=user_id)
     return viewer(req, session_id)

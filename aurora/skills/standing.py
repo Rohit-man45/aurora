@@ -121,7 +121,8 @@ def wants_reexamine(text: str) -> bool:
     return bool(NEW_EVIDENCE.search(text or ""))
 
 
-def standing_add(session_id: str, expert: str, item: Dict[str, Any]) -> Optional[int]:
+def standing_add(session_id: str, expert: str, item: Dict[str, Any],
+                 user_id: Optional[int] = None) -> Optional[int]:
     kind = str(item.get("kind") or "plan").lower()
     if kind not in STANDING_KINDS:
         kind = "plan"
@@ -144,25 +145,26 @@ def standing_add(session_id: str, expert: str, item: Dict[str, Any]) -> Optional
         review_at = None
 
     return db.standing.add(session_id, expert_or_default(expert), kind, statement[:600],
-                           assumptions[:8], invalidators[:8], review_at)
+                           assumptions[:8], invalidators[:8], review_at, user_id=user_id)
 
 
-def standing_open(expert: Optional[str] = None) -> List[Dict[str, Any]]:
+def standing_open(expert: Optional[str] = None, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
     return db.standing.open_items(expert_or_default(expert) if expert else None,
-                                  limit=STANDING_MAX_OPEN)
+                                  limit=STANDING_MAX_OPEN, user_id=user_id)
 
 
-def standing_all(limit: int = 60) -> List[Dict[str, Any]]:
-    return db.standing.everything(limit)
+def standing_all(limit: int = 60, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    return db.standing.everything(limit, user_id=user_id)
 
 
 def standing_close(item_id: int, status: str, because: str = "",
-                   instead: str = "") -> None:
-    db.standing.close(item_id, status, because, instead)
+                   instead: str = "", user_id: Optional[int] = None) -> None:
+    db.standing.close(item_id, status, because, instead, user_id=user_id)
 
 
 def extract_standing(session_id: str, expert: str,
-                     exchange: List[Tuple[str, str]]) -> int:
+                     exchange: List[Tuple[str, str]],
+                     user_id: Optional[int] = None) -> int:
     """Record what the expert just committed the person to."""
     if not exchange:
         return 0
@@ -179,15 +181,16 @@ def extract_standing(session_id: str, expert: str,
         return 0
     kept = 0
     for item in items[:6]:
-        if isinstance(item, dict) and standing_add(session_id, expert, item):
+        if isinstance(item, dict) and standing_add(session_id, expert, item, user_id=user_id):
             kept += 1
     return kept
 
 
-def reexamine_standing(evidence: str, expert: Optional[str] = None
+def reexamine_standing(evidence: str, expert: Optional[str] = None,
+                       user_id: Optional[int] = None
                        ) -> List[Dict[str, Any]]:
     """Check new evidence against every open item. Returns what it overturned."""
-    items = standing_open(expert)
+    items = standing_open(expert, user_id=user_id)
     if not items or len(evidence.strip()) < 12:
         return []
 
@@ -281,15 +284,15 @@ def standing_alert(raised: List[Dict[str, Any]]) -> str:
     return " ".join(x for x in lines if x)
 
 
-def mine_standing_async(session_id: str, expert: str) -> None:
+def mine_standing_async(session_id: str, expert: str, user_id: Optional[int] = None) -> None:
     """Extraction runs off the critical path, like memory mining."""
     def work() -> None:
         try:
-            rows = db.sessions.history(session_id, 6)
+            rows = db.sessions.history(session_id, 6, user_id=user_id)
             exchange = [(r["role"], r["content"] or "") for r in rows
                         if (r["content"] or "").strip()]
             if len(exchange) >= 2:
-                extract_standing(session_id, expert, exchange)
+                extract_standing(session_id, expert, exchange, user_id=user_id)
         except Exception:
             pass
     threading.Thread(target=work, daemon=True).start()

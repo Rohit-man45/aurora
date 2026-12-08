@@ -9,7 +9,7 @@
 /* Chats in the sidebar, newest first, under "Today", "Yesterday" and so on.
    On a wide screen the sidebar stays pinned open, like other chat apps; on
    a narrow one it slides over the page. */
-const TRASH = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>';
+const TRASH = '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>';
 
 const isWide = () => window.matchMedia("(min-width: 1100px)").matches;
 const sidebarPinned = () => isWide() && prefs.sidebarPinned;
@@ -65,11 +65,11 @@ async function loadSessions() {
     rows = await res.json();
   } catch (_) { return; }
   const list = $("sessionList");
-  list.innerHTML = "";
   if (!rows.length) {
     list.innerHTML = '<div class="sb-empty">Your chats will appear here.</div>';
     return;
   }
+  const frag = document.createDocumentFragment();
   let group = "";
   rows.forEach((r) => {
     const g = dayGroup(r.last_at || r.created_at);
@@ -77,10 +77,11 @@ async function loadSessions() {
       group = g;
       const h = document.createElement("div");
       h.className = "sb-group"; h.textContent = g;
-      list.appendChild(h);
+      frag.appendChild(h);
     }
-    list.appendChild(chatRow(r.session_id, r.title || "New chat"));
+    frag.appendChild(chatRow(r.session_id, r.title || "New chat"));
   });
+  list.replaceChildren(frag);
 }
 
 async function openSession(id) {
@@ -93,15 +94,23 @@ async function openSession(id) {
     Vessel.hide();
     thread.innerHTML = "";
     liveBubble = null;
-    ignite();
+    if (typeof exitVoiceMode === "function") exitVoiceMode(true);
+    else ignite();
     // Restore the specialist this conversation belonged to, so its persona,
     // voice and colours match what the transcript was answered by.
     const owner = [...data.messages].reverse().find((m) => m.expert);
     if (owner && owner.expert !== state.expert) applyExpert(owner.expert, { silent: true, instant: true });
     let lastUser = "";
     data.messages.forEach((m) => {
-      if (m.role === "user") { renderUser(m.content, false); lastUser = m.content; }
-      else renderAI(m.content, lastUser, { grounded: !!m.file_kind || !!m.has_image });
+      if (m.role === "user") {
+        const shown = (m.file_name && !String(m.content || "").includes(m.file_name))
+          ? ("\u{1F4C4} " + m.file_name + (m.content ? "\n" + m.content : ""))
+          : m.content;
+        renderUser(shown, false);
+        lastUser = m.content;
+      } else {
+        renderAI(m.content, lastUser, { grounded: !!m.file_kind || !!m.has_image });
+      }
     });
     if (!sidebarPinned()) closeSidebar();
     loadSessions();
@@ -111,7 +120,7 @@ async function openSession(id) {
 
 async function deleteChat(id) {
   if (!id) return;
-  try { await fetch(API + "/api/sessions/" + encodeURIComponent(id), { method: "DELETE" }); }
+  try { await fetch(API + "/api/sessions/" + encodeURIComponent(id), { method: "DELETE", headers: csrfHeaders() }); }
   catch (_) { toast("Could not delete that chat.", 2200); return; }
   toast("Chat deleted", 1500);
   if (id === state.sessionId) newChat(); else loadSessions();
@@ -149,7 +158,9 @@ function newChat() {
   state.burned = 0;
   state.pendingImage = null; state.pendingFile = null;
   thread.innerHTML = "";
+  if (liveBubble) { try { liveBubble.wrap.remove(); } catch (_) {} }
   liveBubble = null;
+  if (typeof Speech !== "undefined") Speech.pause();
   Vessel.hide();
   VoiceQueue.reset();
   const input = $("typeInput");
@@ -164,6 +175,8 @@ function newChat() {
   setStatus("IDLE");
   if (!sidebarPinned()) closeSidebar();
   paintGreeting();
+  if (typeof exitVoiceMode === "function") exitVoiceMode(false);
+  if (typeof setVoiceDisplay === "function") setVoiceDisplay({ user: "", reply: "" });
   Viz.recentre();               // the wave returns to the centred launch lens
   loadSessions();
   if (isWide()) input.focus();
@@ -205,17 +218,54 @@ function renderSearchHits(hits, q) {
     host.appendChild(none);
     return;
   }
+  const frag = document.createDocumentFragment();
   hits.forEach((hit) => {
     const ex = (state.experts || []).find((e) => e.id === hit.expert);
     const hint = (ex ? ex.name : "Aurora") + " · " + hit.turns + " messages"
       + (hit.matches > 1 ? " · " + hit.matches + " matches" : "");
-    host.appendChild(chatRow(hit.session_id, hit.snippet.slice(0, 84) || "Chat", hint));
+    frag.appendChild(chatRow(hit.session_id, hit.snippet.slice(0, 84) || "Chat", hint));
   });
+  host.appendChild(frag);
 }
 
 function escapeHtml(t) {
   return String(t).replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function renderAccountBadge() {
+  const host = $("sbAccount");
+  if (!host) return;
+  const u = state.user;
+  if (!u) {
+    host.hidden = true;
+    host.innerHTML = "";
+    return;
+  }
+  const contactLabel = u.contact || u.phone || u.email || "";
+  const hue = (u.preferences && u.preferences.avatar_hue) || "aurora";
+  const initial = ((u.name || contactLabel || "A").trim()[0] || "A").toUpperCase();
+  const displayName = u.name || (contactLabel.includes("@") ? contactLabel.split("@")[0] : contactLabel) || "Aurora";
+  host.hidden = false;
+  host.innerHTML =
+    '<button type="button" class="sb-acct-info press" id="sbAcctOpen" title="Profile & settings">'
+    + '<span class="sb-acct-avatar" data-hue="' + escapeHtml(hue) + '">' + escapeHtml(initial) + "</span>"
+    + '<span class="sb-acct-meta"><span class="sb-acct-name">' + escapeHtml(displayName) + "</span>"
+    + '<span class="sb-acct-mail">' + escapeHtml(contactLabel) + "</span></span>"
+    + "</button>"
+    + '<button type="button" class="sb-acct-out press" id="sbSignOut" title="Sign out" aria-label="Sign out">'
+    + '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    + '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>'
+    + "</button>";
+  const openBtn = $("sbAcctOpen");
+  if (openBtn) openBtn.addEventListener("click", () => {
+    if (!sidebarPinned()) closeSidebar();
+    openSettings();
+  });
+  const outBtn = $("sbSignOut");
+  if (outBtn) outBtn.addEventListener("click", () => {
+    if (typeof AuthFlow !== "undefined" && AuthFlow.signOut) AuthFlow.signOut();
+  });
 }
 
 /* ── Handover note ─────────────────────────────────────────────────────── */
@@ -235,7 +285,7 @@ async function openNote() {
   noteData = null;
   try {
     const res = await fetch(API + "/api/summary", {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: csrfHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ session_id: state.sessionId, expert: state.expert }),
     });
     const data = await res.json();

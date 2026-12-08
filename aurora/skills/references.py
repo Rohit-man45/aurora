@@ -3,8 +3,11 @@ Commons, Openverse) with credit and licence carried through."""
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import concurrent.futures as cf
+from contextlib import contextmanager
 import re
+import threading
 import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,14 +24,34 @@ from aurora.skills.web import WEB_UA, http_client
 
 REF_IMAGES = 6
 REF_TIMEOUT = 4.0           # per source; a slow image host must not hold the strip
+_REF_CACHE_MAX = 128
+_ref_lock = threading.Lock()
 _ref_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_REF_HTTP: Any = None
 
 
+@contextmanager
 def _ref_http() -> Any:
-    import httpx
-    return httpx.Client(headers={"User-Agent": WEB_UA}, timeout=REF_TIMEOUT,
-                        follow_redirects=True)
-last_topic: Dict[str, str] = {}      # session -> subject of the last references
+    global _REF_HTTP
+    if _REF_HTTP is None:
+        import httpx
+        with _ref_lock:
+            if _REF_HTTP is None:
+                _REF_HTTP = httpx.Client(headers={"User-Agent": WEB_UA}, timeout=REF_TIMEOUT,
+                                         follow_redirects=True)
+    yield _REF_HTTP
+
+
+class _BoundedTopics(OrderedDict):
+    def __setitem__(self, key: str, value: str) -> None:
+        with _ref_lock:
+            super().__setitem__(key, value)
+            self.move_to_end(key)
+            while len(self) > 256:
+                self.popitem(last=False)
+
+
+last_topic: Dict[str, str] = _BoundedTopics()      # session -> subject of the last references
 
 
 def _wiki_summary(title: str) -> Dict[str, Any]:
@@ -92,7 +115,8 @@ def references_for(query: str, want_images: int = REF_IMAGES) -> Optional[Dict[s
     if len(subject) < 2:
         return None
     key = subject.lower()
-    hit = _ref_cache.get(key)
+    with _ref_lock:
+        hit = _ref_cache.get(key)
     if hit and time.time() - hit[0] < 1800:
         return hit[1]
 
@@ -159,7 +183,11 @@ def references_for(query: str, want_images: int = REF_IMAGES) -> Optional[Dict[s
            "description": (summary.get("description") or "")[:120],
            "extract": (summary.get("extract") or "")[:420],
            "images": images, "links": links}
-    _ref_cache[key] = (time.time(), out)
+    with _ref_lock:
+        if len(_ref_cache) >= _REF_CACHE_MAX:
+            oldest = min(_ref_cache, key=lambda k: _ref_cache[k][0])
+            _ref_cache.pop(oldest, None)
+        _ref_cache[key] = (time.time(), out)
     return out
 
 

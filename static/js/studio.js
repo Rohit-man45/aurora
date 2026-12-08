@@ -280,9 +280,9 @@ const Studio = (() => {
       ctx.rect(0, 0, w, h);
       ctx.rect(x - pad, y - pad, bw + pad * 2, bh + pad * 2);
       ctx.fill("evenodd");
-      ctx.strokeStyle = "#5fe6c0";
+      ctx.strokeStyle = "#7dd3fc";
       ctx.lineWidth = Math.max(2, Math.min(w, h) * 0.006);
-      ctx.shadowColor = "rgba(95,230,192,.85)";
+      ctx.shadowColor = "rgba(125,211,252,.85)";
       ctx.shadowBlur = ctx.lineWidth * 3.2;
       ctx.strokeRect(x - pad, y - pad, bw + pad * 2, bh + pad * 2);
       ctx.restore();
@@ -296,7 +296,7 @@ const Studio = (() => {
         if (ly < 0) ly = Math.min(h - th, y + bh + pad + 3);
         ctx.fillStyle = "rgba(8,10,14,.86)";
         ctx.fillRect(lx, ly, tw, th);
-        ctx.fillStyle = "#9ff3da";
+        ctx.fillStyle = "#bae6fd";
         ctx.fillText(mark.label, lx + 7, ly + th * 0.72);
         ctx.restore();
       }
@@ -600,7 +600,7 @@ const Studio = (() => {
     // Tell the server which picture the conversation is about, so "make a
     // meme of this" — typed here or said in the chat — has one to act on.
     fetch(API + "/api/media/remember", {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: csrfHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ session_id: state.sessionId, image_base64: b64 }),
     }).catch(() => {});
     sourceName = name || "Photo";
@@ -636,7 +636,7 @@ const Studio = (() => {
               : mode === "analyze" ? "Thinking about it…" : "Looking at it…");
     try {
       const res = await fetch(API + "/api/vision", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: csrfHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ mode, target: target || "",
                                image_base64: sourceB64, annotate: false }),
       });
@@ -948,7 +948,7 @@ const Studio = (() => {
     busy(true, "Calling Iris · Images & Memes…");
     try {
       const res = await fetch(API + "/api/chat", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: csrfHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ text, session_id: state.sessionId, expert: state.expert }),
       });
       const d = await res.json();
@@ -1003,6 +1003,7 @@ const Studio = (() => {
     document.querySelectorAll('#studio [data-say]').forEach((b) =>
       b.addEventListener("click", () => { el("stFind").value = b.dataset.say; askBar(); }));
     el("edMic").addEventListener("click", async () => {
+      if (typeof isAuthenticated === "function" && !isAuthenticated()) return;
       // The main microphone: with the studio open, speech is routed here.
       await unlock();
       if (Speech.isListening()) { Speech.stop(); Audio.stopMic(); el("edMic").classList.remove("on"); toast("Microphone off", 1400); }
@@ -1073,8 +1074,9 @@ const Studio = (() => {
     el("stSend").addEventListener("click", () => {
       const url = exportCanvas();
       if (!url) { toast("Nothing to send yet.", 1800); return; }
-      state.pendingImage = url;
       close();
+      if (typeof attachImage === "function") attachImage(url, "Edited photo");
+      else state.pendingImage = url;
       toast("Image attached — ask Aurora about it.", 2400);
     });
 

@@ -19,6 +19,7 @@ import base64
 import datetime as dt
 import os
 import re
+import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -114,29 +115,32 @@ def pretty_model(ref: str) -> str:
 # The client
 # --------------------------------------------------------------------------- #
 
-_clients: Dict[str, OpenAI] = {}
+_clients: Dict[Tuple[str, str], OpenAI] = {}
+_clients_lock = threading.Lock()
 
 
 def client(provider: str) -> OpenAI:
-    """One OpenAI-compatible client per provider, created on first use.
+    """One OpenAI-compatible client per (provider, key), created on first use.
 
     Retries are off because the model chain is the retry strategy, and the
     timeouts are short so a stalled provider fails over quickly."""
-    if provider in _clients:
-        return _clients[provider]
     spec = PROVIDERS[provider]
     key = os.getenv(spec["env"], "").strip()
     if not key:
         raise RuntimeError(f"{spec['env']} is not set")
-    headers = {"HTTP-Referer": "http://127.0.0.1:8000", "X-Title": "Aurora"} if provider == "openrouter" else None
-    _clients[provider] = OpenAI(
-        api_key=key,
-        base_url=spec["base_url"],
-        timeout=httpx.Timeout(connect=3.0, read=20.0, write=10.0, pool=3.0),
-        max_retries=0,
-        default_headers=headers,
-    )
-    return _clients[provider]
+    cache_key = (provider, key)
+    with _clients_lock:
+        if cache_key in _clients:
+            return _clients[cache_key]
+        headers = {"HTTP-Referer": "http://127.0.0.1:8000", "X-Title": "Aurora"} if provider == "openrouter" else None
+        _clients[cache_key] = OpenAI(
+            api_key=key,
+            base_url=spec["base_url"],
+            timeout=httpx.Timeout(connect=4.0, read=45.0, write=30.0, pool=5.0),
+            max_retries=0,
+            default_headers=headers,
+        )
+        return _clients[cache_key]
 
 
 # --------------------------------------------------------------------------- #
@@ -193,8 +197,29 @@ def _usage(raw: Any) -> Dict[str, int]:
 THINK = re.compile(r"<think>.*?</think>\s*", re.S)
 
 
+def _effort_extra(provider: str, model: str, effort: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Map Fast / Medium / Deep effort tiers to Groq per-model reasoning_effort."""
+    if provider != "groq" or not effort:
+        return None
+    m = model.lower()
+    if "qwen3" in m:
+        if effort == "fast":
+            return {"reasoning_effort": "none"}
+        if effort in ("medium", "deep"):
+            return {"reasoning_effort": "default"}
+    elif "gpt-oss" in m:
+        if effort == "fast":
+            return {"reasoning_effort": "low"}
+        if effort == "medium":
+            return {"reasoning_effort": "medium"}
+        if effort == "deep":
+            return {"reasoning_effort": "high"}
+    return None
+
+
 def run_model(ref: str, messages: Any, system: Optional[str] = None,
-              temperature: float = 0.8, json_mode: bool = False) -> Tuple[str, Dict[str, int]]:
+              temperature: float = 0.8, json_mode: bool = False,
+              effort: Optional[str] = None) -> Tuple[str, Dict[str, int]]:
     """One call to one model. Returns (text, usage). Raises on failure."""
     provider, model = split_ref(ref)
     kwargs: Dict[str, Any] = {
@@ -204,24 +229,32 @@ def run_model(ref: str, messages: Any, system: Optional[str] = None,
     }
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
+    extra = _effort_extra(provider, model, effort)
+    if extra:
+        kwargs["extra_body"] = extra
     resp = client(provider).chat.completions.create(**kwargs)
     text = resp.choices[0].message.content if resp.choices else ""
     return THINK.sub("", text or "").strip(), _usage(resp.usage)
 
 
 def stream_model(ref: str, messages: Any, system: Optional[str] = None,
-                 temperature: float = 0.8) -> Iterator[Tuple[Optional[str], Optional[Dict[str, int]]]]:
+                 temperature: float = 0.8,
+                 effort: Optional[str] = None) -> Iterator[Tuple[Optional[str], Optional[Dict[str, int]]]]:
     """Stream one model's reply as (text_piece, usage) pairs.
 
     usage is None on every piece except the last one that carries it."""
     provider, model = split_ref(ref)
-    stream = client(provider).chat.completions.create(
-        model=model,
-        messages=_as_messages(messages, system),
-        temperature=temperature,
-        stream=True,
-        stream_options={"include_usage": True},
-    )
+    kwargs: Dict[str, Any] = {
+        "model": model,
+        "messages": _as_messages(messages, system),
+        "temperature": temperature,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    extra = _effort_extra(provider, model, effort)
+    if extra:
+        kwargs["extra_body"] = extra
+    stream = client(provider).chat.completions.create(**kwargs)
 
     def pieces() -> Iterator[Tuple[Optional[str], Optional[Dict[str, int]]]]:
         for chunk in stream:
@@ -308,7 +341,8 @@ def embed(texts: List[str]) -> List[Optional[List[float]]]:
 # --------------------------------------------------------------------------- #
 
 _dead: set = set()                        # retired models (404s)
-_exhausted: Dict[str, set] = {}           # day -> models out of quota
+_exhausted: Dict[str, set] = {}           # day -> models out of daily quota
+_cooldown: Dict[str, float] = {}          # ref -> monotonic timestamp when brief 429 lifts
 
 
 def mark_dead(ref: str) -> None:
@@ -323,12 +357,31 @@ def dead_models() -> List[str]:
     return sorted(_dead)
 
 
-def mark_exhausted(ref: str) -> None:
+def mark_exhausted(ref: str, *, cooldown_seconds: Optional[float] = None) -> None:
+    if cooldown_seconds is not None and cooldown_seconds > 0:
+        _cooldown[ref] = time.monotonic() + cooldown_seconds
+        return
     _exhausted.setdefault(dt.date.today().isoformat(), set()).add(ref)
 
 
 def is_exhausted(ref: str) -> bool:
-    return ref in _exhausted.get(dt.date.today().isoformat(), set())
+    if ref in _exhausted.get(dt.date.today().isoformat(), set()):
+        return True
+    until = _cooldown.get(ref)
+    if until is not None:
+        if time.monotonic() < until:
+            return True
+        _cooldown.pop(ref, None)
+    return False
+
+
+def reset_model_health() -> None:
+    """Clear dead/exhausted/cooldown caches and cached Gemini model list."""
+    global _gemini_models
+    _dead.clear()
+    _exhausted.clear()
+    _cooldown.clear()
+    _gemini_models = (0.0, [])
 
 
 # --------------------------------------------------------------------------- #
@@ -338,18 +391,30 @@ def is_exhausted(ref: str) -> bool:
 _gemini_models: Tuple[float, List[Dict[str, str]]] = (0.0, [])
 
 
+_GEMINI_SKIP = (
+    "embedding", "tts", "image", "transcribe", "computer-use", "robotics",
+    "aqa", "native-audio", "-live", "live-", "nano-banana", "omni",
+    "decision", "veo", "imagen", "lyria",
+)
+
+
+def is_chat_gemini_model(name: str) -> bool:
+    """True when `name` is a general text/multimodal chat Gemini model."""
+    clean = (name or "").replace("models/", "")
+    return clean.startswith("gemini") and not any(word in clean for word in _GEMINI_SKIP)
+
+
 def list_models(force: bool = False) -> List[Dict[str, str]]:
     """Gemini chat models available on this key, cached for ten minutes."""
     global _gemini_models
     fetched_at, cached = _gemini_models
     if cached and not force and time.time() - fetched_at < 600:
         return cached
-    skip = ("embedding", "tts", "image", "transcribe", "computer-use", "robotics", "aqa")
     models: List[Dict[str, str]] = []
     try:
         for m in client("gemini").models.list():
             name = m.id.replace("models/", "")
-            if name.startswith("gemini") and not any(word in name for word in skip) and not is_dead(name):
+            if is_chat_gemini_model(name) and not is_dead(name):
                 models.append({"id": name, "label": pretty_model(name)})
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Could not list models: {str(exc)[:200]}") from exc
@@ -398,12 +463,17 @@ def _can_serve(ref: str, need_vision: bool, need_json: bool, native_doc: bool) -
 
 def candidate_models(preferred: Optional[str] = None, expert: Optional[str] = None,
                      need_vision: bool = False, need_json: bool = False,
-                     native_doc: bool = False) -> List[str]:
+                     native_doc: bool = False, think: bool = False,
+                     effort: Optional[str] = None,
+                     prompt_chars: int = 0) -> List[str]:
     """The failover chain for a turn, best first, at most six models.
 
-    Order: the requested model, the expert's own fast models, every fast
-    catalogue model, then Gemini (fastest first), then the slow tier."""
+    Order: the requested model, deep-reasoning model when `deep`/`think` is on,
+    the expert's own fast models, every fast catalogue model, then Gemini
+    (fastest first), then the slow tier. Large prompts skip low-TPM Groq models
+    first when Gemini is available so uploads don't burn 3 failed 413 retries."""
     chain: List[str] = []
+    mode = (effort or ("deep" if think else "fast")).lower()
 
     def add(ref: Optional[str]) -> None:
         if ref and ref not in chain and _can_serve(ref, need_vision, need_json, native_doc):
@@ -413,18 +483,39 @@ def candidate_models(preferred: Optional[str] = None, expert: Optional[str] = No
     slow = [r for r in sorted(CATALOG, key=lambda r: CATALOG[r]["rank"]) if CATALOG[r]["rank"] >= GEMINI_RANK]
     expert_models = EXPERT_MODELS.get(expert or "", [])
 
-    add(preferred)
-    for ref in expert_models:
-        if ref in fast:
-            add(ref)
-    for ref in fast:
-        add(ref)
     try:
-        gemini = sorted((m["id"] for m in list_models()), key=lambda m: (speed_rank(m), m))
+        listed = [m["id"] for m in list_models()]
+        if think or mode == "deep":
+            gemini = sorted(listed, key=lambda m: (-speed_rank(m), m))
+        elif mode == "medium":
+            gemini = sorted(listed, key=lambda m: (abs(speed_rank(m)), speed_rank(m), m))
+        else:
+            gemini = sorted(listed, key=lambda m: (speed_rank(m), m))
     except Exception:
         gemini = []
-    for ref in gemini:
-        add(ref)
+
+    large_prompt = prompt_chars > 14000 and not preferred and bool(gemini) and provider_ready("gemini")
+
+    add(preferred)
+    if large_prompt:
+        for ref in gemini:
+            add(ref)
+    if not large_prompt:
+        if (think or mode == "deep") and not preferred:
+            add("groq:openai/gpt-oss-120b")
+            add("groq:openai/gpt-oss-20b")
+        elif mode == "medium" and not preferred:
+            add("groq:openai/gpt-oss-20b")
+            add("groq:qwen/qwen3.8-27b")
+        elif mode == "fast" and not preferred:
+            add("groq:qwen/qwen3.8-27b")
+        for ref in expert_models:
+            if ref in fast:
+                add(ref)
+        for ref in fast:
+            add(ref)
+        for ref in gemini:
+            add(ref)
     for ref in expert_models + slow:
         add(ref)
 
@@ -435,13 +526,14 @@ def fastest_model() -> str:
     return candidate_models()[0]
 
 
-def resolve_model(requested: Optional[str], expert: Optional[str] = None) -> str:
+def resolve_model(requested: Optional[str], expert: Optional[str] = None,
+                  think: bool = False, effort: Optional[str] = None) -> str:
     """The model to use this turn: what the client asked for if it is valid
     and its provider is configured, otherwise the expert's best model."""
     name = (requested or "").strip().replace("models/", "")
     if not name:
         try:
-            return candidate_models(expert=expert)[0]
+            return candidate_models(expert=expert, think=think, effort=effort)[0]
         except Exception:
             return DEFAULT_MODEL
     if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", name):
@@ -456,10 +548,12 @@ def resolve_model(requested: Optional[str], expert: Optional[str] = None) -> str
 # --------------------------------------------------------------------------- #
 
 # Words in an error that mean "another model could answer this instead".
-RETRYABLE = ("429", "500", "502", "503", "504", "404", "resource_exhausted", "unavailable",
+RETRYABLE = ("413", "429", "500", "502", "503", "504", "404", "resource_exhausted", "unavailable",
              "internal", "deadline", "overloaded", "not_found", "no longer available",
              "rate limit", "rate_limit", "quota", "capacity", "timed out", "timeout",
-             "connection error", "temporarily", "try again", "too many requests")
+             "connection error", "temporarily", "try again", "too many requests",
+             "request too large", "payload too large", "tokens per minute",
+             "context_length", "maximum context length", "reduce your message")
 
 
 def is_retryable(exc: Exception) -> bool:
@@ -475,8 +569,12 @@ def friendly_error(exc: Exception, ref: str) -> str:
         return "The API key was rejected (401). Check the keys in .env."
     if "403" in raw or "PERMISSION_DENIED" in raw:
         return "The key is not allowed to use this model (403). Pick another model."
+    if "413" in raw or "request too large" in raw.lower() or "maximum context length" in raw.lower():
+        return "That file or prompt is too large for this model. Trying another."
     if "429" in raw or "RESOURCE_EXHAUSTED" in raw or "PerDay" in raw:
-        mark_exhausted(ref)
+        daily = ("PerDay" in raw or "per day" in raw.lower()
+                 or "TPD" in raw or "RPD" in raw or "RESOURCE_EXHAUSTED" in raw)
+        mark_exhausted(ref, cooldown_seconds=None if daily else 25.0)
         return "This model has hit its free-tier limit. Another one will answer."
     if "404" in raw or "NOT_FOUND" in raw or "no longer available" in raw:
         mark_dead(ref)
@@ -488,16 +586,20 @@ def friendly_error(exc: Exception, ref: str) -> str:
 
 def generate(messages: Any, model: str, system: Optional[str] = None,
              temperature: float = 0.8, expert: Optional[str] = None,
-             need_vision: bool = False, native_doc: bool = False) -> Dict[str, Any]:
+             need_vision: bool = False, native_doc: bool = False,
+             think: bool = False, effort: Optional[str] = None,
+             prompt_chars: int = 0) -> Dict[str, Any]:
     """Ask the chain, starting with `model`, until one answers.
 
     Returns {"text", "model_used", "latency_ms", "prompt_tokens",
     "output_tokens", "total_tokens"}. Raises HTTP 502 if nobody can."""
     started = time.perf_counter()
     last_error = None
-    for ref in candidate_models(model, expert=expert, need_vision=need_vision, native_doc=native_doc):
+    for ref in candidate_models(model, expert=expert, need_vision=need_vision,
+                                native_doc=native_doc, think=think, effort=effort,
+                                prompt_chars=prompt_chars):
         try:
-            text, usage = run_model(ref, messages, system=system, temperature=temperature)
+            text, usage = run_model(ref, messages, system=system, temperature=temperature, effort=effort)
         except Exception as exc:
             last_error = friendly_error(exc, ref)
             if not is_retryable(exc):

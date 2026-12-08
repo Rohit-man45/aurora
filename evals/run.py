@@ -17,14 +17,28 @@ Mixing the two gives you a number you cannot trust.
 from __future__ import annotations
 
 import argparse
+import atexit
 import datetime as dt
 import os
+import shutil
 import sys
 import tempfile
 
 # Never touch the real database, whatever the shell says.
-os.environ.setdefault("AURORA_TEST_DB",
-                      os.path.join(tempfile.mkdtemp(prefix="aurora-eval-"), "eval.db"))
+_EVAL_TMP_DIR = tempfile.mkdtemp(prefix="aurora-eval-")
+os.environ.setdefault("AURORA_TEST_DB", os.path.join(_EVAL_TMP_DIR, "eval.db"))
+
+
+def _cleanup_eval_tmp() -> None:
+    try:
+        from aurora.db import core
+        core._conn.close()
+    except Exception:
+        pass
+    shutil.rmtree(_EVAL_TMP_DIR, ignore_errors=True)
+
+
+atexit.register(_cleanup_eval_tmp)
 
 from evals.scenarios import ALL                                     # noqa: E402
 

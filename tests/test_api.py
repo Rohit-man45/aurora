@@ -28,6 +28,48 @@ def test_health_reports_the_engine(client):
     assert body["model"] and body["tts_engine"]
 
 
+def test_tts_stream_reports_provider_failure(client, monkeypatch):
+    from aurora.api import speech
+
+    async def failed_synth(text, voice):
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(speech, "synth_edge", failed_synth)
+    response = client.get("/api/tts", params={"text": "Test audio."})
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Neural voice unavailable."
+
+
+def test_tts_stream_success(client, monkeypatch):
+    from aurora.api import speech
+
+    async def mock_synth(text, voice):
+        return b"mock-stream-clip"
+
+    monkeypatch.setattr(speech, "synth_edge", mock_synth)
+    response = client.get("/api/tts", params={"text": "Test audio."})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/mpeg"
+    assert response.headers["x-tts-engine"] == "edge"
+    assert response.content == b"mock-stream-clip"
+
+
+def test_tts_post_success(client, monkeypatch):
+    from aurora.api import speech
+
+    async def mock_synth(text, voice):
+        return b"mock-audio-clip"
+
+    monkeypatch.setattr(speech, "synth_edge", mock_synth)
+    response = client.post("/api/tts", json={"text": "Test audio clip."})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/mpeg"
+    assert response.content == b"mock-audio-clip"
+
+
 def test_every_router_is_mounted(client):
     """One assertion that fails loudly if a router stops being included."""
     paths = {r["path"] for r in client.get("/openapi.json").json()["paths"].items()
@@ -116,7 +158,8 @@ def test_every_file_the_page_loads_is_served(client):
     import re
     page = client.get("/").text
     assets = re.findall(r'<script src="([^"]+)"', page) + re.findall(r'<link rel="stylesheet" href="([^"]+)"', page)
-    assert "/js/main.js" in assets and "/tailwind.css" in assets
+    clean_assets = [a.split("?")[0] for a in assets]
+    assert "/js/main.js" in clean_assets and "/app.css" in clean_assets
     for path in assets:
         assert client.get(path).status_code == 200, path
     assert "cdn.tailwindcss.com" not in page          # nothing is fetched from elsewhere at load

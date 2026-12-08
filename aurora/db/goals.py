@@ -8,30 +8,34 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from aurora.db.core import row, rows, run
+from aurora.db.core import owner_clause, row, rows, run
 
 FIELDS = ("id, task, schedule, every_minutes, next_run_at, expert, session_id, status, "
-          "runs, failures, last_run_at, last_error, pending, pending_at, created_at")
+          "runs, failures, last_run_at, last_error, pending, pending_at, user_id, created_at")
 MAX_FAILURES = 5
 
 
 def add(task: str, schedule: str, every_minutes: int, next_run_at: str,
-        expert: str, session_id: str) -> int:
+        expert: str, session_id: str, user_id: Optional[int] = None) -> int:
     return run("INSERT INTO goals (task, schedule, every_minutes, next_run_at, expert, "
-               "session_id) VALUES (?, ?, ?, ?, ?, ?)",
-               (task, schedule, every_minutes, next_run_at, expert, session_id)).lastrowid
+               "session_id, user_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+               (task, schedule, every_minutes, next_run_at, expert, session_id, user_id)).lastrowid
 
 
-def get(goal_id: int) -> Optional[Dict[str, Any]]:
-    return row(f"SELECT {FIELDS} FROM goals WHERE id = ?", (goal_id,))
+def get(goal_id: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    if user_id is None:
+        return row(f"SELECT {FIELDS} FROM goals WHERE id = ?", (goal_id,))
+    return row(f"SELECT {FIELDS} FROM goals WHERE id = ? AND user_id = ?", (goal_id, int(user_id)))
 
 
-def active() -> List[Dict[str, Any]]:
-    return rows(f"SELECT {FIELDS} FROM goals WHERE status = 'active' ORDER BY next_run_at ASC")
+def active(user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    own, op = owner_clause(user_id)
+    return rows(f"SELECT {FIELDS} FROM goals WHERE status = 'active' AND {own} ORDER BY next_run_at ASC", op)
 
 
-def count_active() -> int:
-    return row("SELECT COUNT(*) AS n FROM goals WHERE status = 'active'")["n"]
+def count_active(user_id: Optional[int] = None) -> int:
+    own, op = owner_clause(user_id)
+    return row(f"SELECT COUNT(*) AS n FROM goals WHERE status = 'active' AND {own}", op)["n"]
 
 
 def due(now: str) -> List[Dict[str, Any]]:
@@ -40,9 +44,10 @@ def due(now: str) -> List[Dict[str, Any]]:
                 "ORDER BY next_run_at ASC", (now,))
 
 
-def with_pending() -> List[Dict[str, Any]]:
+def with_pending(user_id: Optional[int] = None) -> List[Dict[str, Any]]:
     """Check-ins written and waiting to be shown."""
-    return rows(f"SELECT {FIELDS} FROM goals WHERE pending IS NOT NULL ORDER BY pending_at ASC")
+    own, op = owner_clause(user_id)
+    return rows(f"SELECT {FIELDS} FROM goals WHERE pending IS NOT NULL AND {own} ORDER BY pending_at ASC", op)
 
 
 def record_run(goal_id: int, check_in: str, ran_at: str,
@@ -60,11 +65,13 @@ def record_failure(goal_id: int, error: str, retry_at: str) -> None:
         (error, retry_at, MAX_FAILURES, goal_id))
 
 
-def clear_pending(goal_id: int) -> int:
-    return run("UPDATE goals SET pending = NULL, pending_at = NULL WHERE id = ?",
-               (goal_id,)).rowcount
+def clear_pending(goal_id: int, user_id: Optional[int] = None) -> int:
+    own, op = owner_clause(user_id)
+    return run(f"UPDATE goals SET pending = NULL, pending_at = NULL WHERE id = ? AND {own}",
+               (goal_id, *op)).rowcount
 
 
-def stop(goal_id: int) -> int:
-    return run("UPDATE goals SET status = 'stopped', pending = NULL WHERE id = ? "
-               "AND status = 'active'", (goal_id,)).rowcount
+def stop(goal_id: int, user_id: Optional[int] = None) -> int:
+    own, op = owner_clause(user_id)
+    return run(f"UPDATE goals SET status = 'stopped', pending = NULL WHERE id = ? AND {own} "
+               "AND status = 'active'", (goal_id, *op)).rowcount

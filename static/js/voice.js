@@ -41,6 +41,19 @@ function speakingEngine(label) {
   el.style.color = label === "neural" ? "#a1a1aa" : "#fbbf24";
 }
 
+function cleanSpeechText(text) {
+  return String(text || "")
+    .replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[\s*\d+(?:\s*,\s*\d+)*\s*\]/g, "")
+    .replace(/^[ \t]*(?:[-*+\u2022\u2023\u25e6]|\d{1,2}[.)])[ \t]+/gm, "")
+    .replace(/^[ \t]*#{1,6}[ \t]*/gm, "")
+    .replace(/\*\*|\*|`|~~/g, "")
+    .replace(/(^|\W)_{1,2}(?=\S)|(?<=\S)_{1,2}(?=$|\W)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function ttsUrl(text) {
   return API + "/api/tts?text=" + encodeURIComponent(text) +
          (state.voice ? "&voice=" + encodeURIComponent(state.voice) : "");
@@ -73,13 +86,14 @@ const VoiceQueue = (() => {
 
   function open() {
     reset();
+    if (typeof VoiceCaption !== "undefined") VoiceCaption.reset();
     closed = false;
     return new Promise((res) => { idle = res; });
   }
 
   /** Queue a sentence and start fetching it right away. */
   function push(text) {
-    const t = (text || "").trim();
+    const t = cleanSpeechText(text);
     if (!t || closed) return;
     const a = new window.Audio();
     a.preload = "auto";
@@ -105,32 +119,50 @@ const VoiceQueue = (() => {
       await Audio.ensureContext();
       if (stale()) return;
       Audio.attachElement(next.audio);
-      try {
-        await next.audio.play();
-      } catch (first) {
-        // A rejected play() does not always mean playback never began — Chrome
-        // rejects with AbortError when a load interrupts it while the clip runs
-        // on regardless. Retrying then speaks the sentence a second time on top
-        // of itself, so only retry a clip that is genuinely still at a
-        // standstill (a cold Edge connection can stall the very first one).
-        if (next.audio.paused && !next.audio.currentTime) {
-          await new Promise((r) => setTimeout(r, 160));
-          if (stale()) return;
-          next.audio.load();
-          await next.audio.play();   // a second failure falls through to the
-        }                            // browser voice below
+      // Wait for the neural MP3 stream to buffer enough to play (up to 4.5s)
+      // instead of timing out in 160ms and falling back to robotic browser TTS.
+      if (next.audio.readyState < 2) {
+        await new Promise((res, rej) => {
+          let settled = false;
+          const cleanup = () => {
+            clearTimeout(t);
+            next.audio.removeEventListener("canplay", onReady);
+            next.audio.removeEventListener("loadeddata", onReady);
+            next.audio.removeEventListener("error", onErr);
+          };
+          const onReady = () => { if (!settled) { settled = true; cleanup(); res(); } };
+          const onErr = () => { if (!settled) { settled = true; cleanup(); rej(new Error("Audio load error")); } };
+          const t = setTimeout(onReady, 8500);
+          next.audio.addEventListener("canplay", onReady);
+          next.audio.addEventListener("loadeddata", onReady);
+          next.audio.addEventListener("error", onErr);
+        });
       }
+      if (stale()) return;
+      await next.audio.play();
       speakingEngine("neural");
-      await new Promise((done) => {
-        // A very short clip can finish before this listener is attached, and
-        // then 'ended' never arrives and the queue waits for ever.
+      if (typeof VoiceCaption !== "undefined") VoiceCaption.onClipStart(next.audio, next.text);
+      await new Promise((done, fail) => {
         if (next.audio.ended || stale()) return done();
-        next.audio.onended = done; next.audio.onerror = done;
+        let timer = null;
+        const cleanup = () => {
+          if (timer) clearTimeout(timer);
+          next.audio.removeEventListener("ended", onEnd);
+          next.audio.removeEventListener("error", onErr);
+        };
+        const onEnd = () => { cleanup(); done(); };
+        const onErr = () => { cleanup(); fail(new Error("Neural audio playback failed")); };
+        next.audio.addEventListener("ended", onEnd);
+        next.audio.addEventListener("error", onErr);
+        const maxWait = Math.max(3000, ((next.audio.duration && isFinite(next.audio.duration)) ? next.audio.duration * 1200 : 12000));
+        timer = setTimeout(() => { cleanup(); done(); }, maxWait);
       });
+      if (typeof VoiceCaption !== "undefined") VoiceCaption.onClipEnd(next.text);
     } catch (err) {
       if (stale()) return;
       console.warn("[tts] clip failed:", err);
-      // Fall back for this clip only, so one failure does not mute the reply.
+      // Even on fallback, keep captions synced and visible.
+      if (typeof VoiceCaption !== "undefined") VoiceCaption.onClipStart(null, next.text);
       speakingEngine("browser");
       await new Promise((done) => {
         if (!window.speechSynthesis) return done();
@@ -141,6 +173,7 @@ const VoiceQueue = (() => {
         u.onend = done; u.onerror = done;
         window.speechSynthesis.speak(u);
       });
+      if (typeof VoiceCaption !== "undefined") VoiceCaption.onClipEnd(next.text);
     } finally {
       // Must run on every exit, or a retired generation leaves the queue
       // flagged as playing and nothing ever starts again.
@@ -171,6 +204,7 @@ function sentencesOf(text) {
 }
 
 async function speak(text) {
+  if (typeof isAuthenticated === "function" && !isAuthenticated()) return;
   if (!state.ttsEnabled || !text) {
     setStatus(Speech.isListening() ? "LISTENING..." : "IDLE"); Speech.resume(); return;
   }

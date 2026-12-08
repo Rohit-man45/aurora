@@ -23,6 +23,15 @@ from aurora.config import DB_PATH
 _lock = threading.Lock()
 _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
 _conn.row_factory = sqlite3.Row
+if DB_PATH != ":memory:":
+    try:
+        _conn.execute("PRAGMA journal_mode=WAL")
+        _conn.execute("PRAGMA synchronous=NORMAL")
+        _conn.execute("PRAGMA temp_store=MEMORY")
+        _conn.execute("PRAGMA cache_size=-16000")
+        _conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        pass
 
 
 def rows(sql: str, params: Sequence[Any] = ()) -> List[Dict[str, Any]]:
@@ -58,6 +67,14 @@ def transaction() -> Iterator[sqlite3.Connection]:
 def placeholders(values: Sequence[Any]) -> str:
     """'?, ?, ?' for an IN (...) clause."""
     return ", ".join("?" for _ in values)
+
+
+def owner_clause(user_id: Optional[int], alias: str = "") -> tuple[str, tuple[Any, ...]]:
+    """SQL predicate isolating authenticated users while keeping legacy tests working."""
+    col = f"{alias}.user_id" if alias else "user_id"
+    if user_id is None:
+        return f"{col} IS NULL", ()
+    return f"{col} = ?", (int(user_id),)
 
 
 def close() -> None:

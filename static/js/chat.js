@@ -12,12 +12,29 @@ function scrollDown() {
 
 let liveBubble = null;
 
-function renderUser(text, live) {
+function renderUser(text, live, image) {
   const wrap = document.createElement("div");
-  wrap.className = "flex justify-end msg-in";
+  wrap.className = "msg-row msg-row-user msg-in";
   const b = document.createElement("div");
   b.className = "lg-tint user-bubble";
-  b.textContent = text;
+  if (image) {
+    const src = image.startsWith("data:") ? image : ("data:image/jpeg;base64," + image);
+    const img = document.createElement("img");
+    img.className = "user-thumb";
+    img.src = src;
+    img.alt = "Captured photo";
+    img.addEventListener("click", () => {
+      if (typeof Dock !== "undefined" && Dock.lightbox) {
+        Dock.lightbox({ title: "Photo", url: src, thumb: src, source: "Attached" });
+      }
+    });
+    b.appendChild(img);
+  }
+  if (text) {
+    const span = document.createElement("span");
+    span.textContent = text;
+    b.appendChild(span);
+  }
   if (live) b.style.opacity = ".62";
   wrap.appendChild(b);
   thread.appendChild(wrap);
@@ -27,15 +44,18 @@ function renderUser(text, live) {
 
 function renderThinking() {
   const wrap = document.createElement("div");
-  wrap.className = "flex justify-start msg-in";
-  wrap.innerHTML = '<div class="dot-typing pt-1"><span></span><span></span><span></span></div>';
+  wrap.className = "msg-row msg-row-ai msg-in";
+  wrap.innerHTML = '<div class="dot-typing"><span></span><span></span><span></span></div>';
   thread.appendChild(wrap);
   scrollDown();
   return wrap;
 }
 
-const ICON_UP = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 22V11l5-9a2.5 2.5 0 0 1 2.4 3.2L13.5 9H19a2.5 2.5 0 0 1 2.4 3.2l-2 7A3 3 0 0 1 16.5 22z"/><path d="M7 11H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/></svg>';
-const ICON_DOWN = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2v11l-5 9a2.5 2.5 0 0 1-2.4-3.2L10.5 15H5a2.5 2.5 0 0 1-2.4-3.2l2-7A3 3 0 0 1 7.5 2z"/><path d="M17 13h3a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1h-3"/></svg>';
+const ICON_UP = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 22V11l5-9a2.5 2.5 0 0 1 2.4 3.2L13.5 9H19a2.5 2.5 0 0 1 2.4 3.2l-2 7A3 3 0 0 1 16.5 22z"/><path d="M7 11H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/></svg>';
+const ICON_DOWN = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2v11l-5 9a2.5 2.5 0 0 1-2.4-3.2L10.5 15H5a2.5 2.5 0 0 1-2.4-3.2l2-7A3 3 0 0 1 7.5 2z"/><path d="M17 13h3a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1h-3"/></svg>';
+const ICON_COPY = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const ICON_CHECK = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+const ICON_SPEAK = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>';
 
 /** Attach the reaction row and correction editor to an existing message. */
 const FILE_ICONS = {
@@ -86,13 +106,17 @@ function fileCard(f) {
 
 function decorateAI(wrap, text, userMsg, meta) {
   const row = document.createElement("div");
-  row.className = "flex items-center gap-4 flex-wrap";
+  row.className = "react-row";
 
   const up = document.createElement("button");
   up.className = "react-btn"; up.innerHTML = ICON_UP; up.title = "Good response";
   const down = document.createElement("button");
   down.className = "react-btn"; down.innerHTML = ICON_DOWN; down.title = "Teach a correction";
-  row.appendChild(up); row.appendChild(down);
+  const copy = document.createElement("button");
+  copy.className = "react-btn"; copy.innerHTML = ICON_COPY; copy.title = "Copy response";
+  const listen = document.createElement("button");
+  listen.className = "react-btn"; listen.innerHTML = ICON_SPEAK; listen.title = "Read aloud";
+  row.append(up, down, copy, listen);
 
   // Something an agent made this turn: a PDF, a meme, a GIF. An image is
   // shown; anything else is a card you can open or save. A file that only
@@ -152,13 +176,10 @@ function decorateAI(wrap, text, userMsg, meta) {
   }
 
   const corr = document.createElement("form");
-  corr.className = "lg hidden w-full flex items-center gap-2 pl-4 pr-1.5 py-1.5";
-  corr.style.borderRadius = "var(--r-outer)";
+  corr.className = "lg teach-form hidden";
   corr.innerHTML =
-    '<input type="text" placeholder="What should I have done instead?" ' +
-    'class="flex-1 bg-transparent outline-none text-[14px] text-zinc-100 placeholder:text-zinc-600 py-1.5" />' +
-    '<button type="submit" class="press text-[12px] font-semibold text-zinc-200 px-3 py-2 bg-white/10" ' +
-    'style="border-radius: var(--r-inner);">Teach</button>';
+    '<input type="text" class="teach-input" placeholder="What should I have done instead?" />' +
+    '<button type="submit" class="teach-submit press">Teach</button>';
 
   up.addEventListener("click", () => {
     up.classList.toggle("up-active"); down.classList.remove("down-active");
@@ -168,6 +189,23 @@ function decorateAI(wrap, text, userMsg, meta) {
     down.classList.toggle("down-active"); up.classList.remove("up-active");
     corr.classList.toggle("hidden", !down.classList.contains("down-active"));
     if (!corr.classList.contains("hidden")) { corr.querySelector("input").focus(); scrollDown(); }
+  });
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(text || "");
+      copy.innerHTML = ICON_CHECK;
+      setTimeout(() => { copy.innerHTML = ICON_COPY; }, 1600);
+    } catch (_) {
+      toast("Could not copy text.", 1800);
+    }
+  });
+  listen.addEventListener("click", () => {
+    if (!text) return;
+    if (typeof isSpeaking === "function" && isSpeaking()) {
+      if (typeof stopSpeaking === "function") stopSpeaking();
+      return;
+    }
+    if (typeof speak === "function") speak(text);
   });
   corr.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -185,12 +223,15 @@ function decorateAI(wrap, text, userMsg, meta) {
 
 function renderAI(text, userMsg, meta) {
   const wrap = document.createElement("div");
-  wrap.className = "flex flex-col items-start gap-3 msg-in";
+  wrap.className = "msg-col msg-in";
   const p = document.createElement("div");
-  p.className = "ai-text whitespace-pre-wrap";
+  p.className = "ai-text";
   p.textContent = text;
   wrap.appendChild(p);
   thread.appendChild(wrap);
+  if (typeof setVoiceDisplay === "function" && document.body.classList.contains("voice-mode")) {
+    setVoiceDisplay({ reply: text });
+  }
   decorateAI(wrap, text, userMsg, meta);
 }
 
@@ -200,14 +241,26 @@ function renderAI(text, userMsg, meta) {
 
 const Vessel = (() => {
   const el = $("vessel");
+  const iconBox = el ? el.querySelector(".vessel-icon") : null;
+  const defaultIcon = iconBox ? iconBox.innerHTML : "";
 
-  function show(name, meta) {
+  function show(name, meta, thumbSrc) {
     $("vesselName").textContent = name;
     $("vesselMeta").textContent = meta || "SCANNING…";
+    if (iconBox) {
+      if (thumbSrc) {
+        iconBox.innerHTML = '<img class="vessel-thumb" src="' + escapeHtml(thumbSrc) + '" alt="">';
+      } else {
+        iconBox.innerHTML = defaultIcon;
+      }
+    }
     el.classList.add("on");
   }
   function update(meta) { $("vesselMeta").textContent = meta; }
-  function hide() { el.classList.remove("on"); }
+  function hide() {
+    el.classList.remove("on");
+    if (iconBox) iconBox.innerHTML = defaultIcon;
+  }
 
   return { show, update, hide };
 })();
@@ -231,11 +284,23 @@ function applyTelemetry(p) {
 }
 
 async function sendMessage(text) {
+  if (typeof isAuthenticated === "function" && !isAuthenticated()) {
+    toast("Sign in to talk with Aurora.", 1800);
+    return;
+  }
   const clean = (text || "").trim();
   const image = state.pendingImage;
   const file = state.pendingFile;
   if (!clean && !image && !file) return;
-  if (state.busy) return;
+  if (state.busy) {
+    if (Date.now() - (state.busySince || 0) > 5000) {
+      console.warn("[chat] clearing stale state.busy");
+      state.busy = false;
+    } else {
+      return;
+    }
+  }
+  state.busySince = Date.now();
 
   // Things the page settles itself while music plays — the playlist, the
   // video toggle, folding the player away — never leave the browser.
@@ -255,12 +320,16 @@ async function sendMessage(text) {
   state.pendingFile = null;
   state.lastUser = clean || (file ? file.name : "[camera frame]");
 
-  const label = clean || (file ? "📄 " + file.name : "📷 camera frame");
+  const label = clean || (file ? "📄 " + file.name : (image ? "Photo" : "📷 camera frame"));
+  if (typeof setVoiceDisplay === "function" && document.body.classList.contains("voice-mode")) {
+    setVoiceDisplay({ user: label, reply: "" });
+  }
   if (liveBubble) {
     liveBubble.bubble.style.opacity = "1";
     liveBubble.bubble.textContent = label;
     liveBubble = null;
-  } else renderUser(label, false);
+  } else renderUser(label, false, image);
+  if (!file) Vessel.hide();
 
   Speech.pause();
   setStatus("REFLECTING");
@@ -284,17 +353,21 @@ async function sendMessage(text) {
       fd.append("auto_route", prefs.autoRoute ? "1" : "0");
       fd.append("session_id", state.sessionId);
       if (image) fd.append("image_base64", image);
+      fd.append("effort", state.effort || "fast");
+      fd.append("think", state.effort === "deep" ? "1" : "0");
       fd.append("file", file, file.name);
-      res = await fetch(API + "/api/chat/upload", { method: "POST", body: fd });
+      res = await fetch(API + "/api/chat/upload", { method: "POST", headers: csrfHeaders(), body: fd });
     } else {
       res = await fetch(API + "/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: csrfHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           text: clean, image_base64: image,
           model: state.modelLocked ? state.model : undefined,
           session_id: state.sessionId, expert: state.expert,
-          auto_route: prefs.autoRoute
+          auto_route: prefs.autoRoute,
+          think: state.effort === "deep",
+          effort: state.effort || "fast"
         })
       });
     }
@@ -312,8 +385,10 @@ async function sendMessage(text) {
     }
 
     applyTelemetry(payload);
-    if (payload.model && payload.model !== state.model) {
+    if (payload.model && !state.modelLocked && payload.model !== state.model) {
       state.model = payload.model;      // routed around a busy model, silently
+      const cur = (state.modelList || []).find((m) => m.id === state.model);
+      if (cur) state.modelLabel = cur.label;
     }
     if (payload.expert && payload.expert !== state.expert) {
       applyExpert(payload.expert, { silent: true });
@@ -328,6 +403,7 @@ async function sendMessage(text) {
                                              sources: payload.sources,
                                              files: payload.files,
                                              checked: payload.checked });
+    if (payload.reminder) loadReminders(false);
     if (madeGoal(payload)) loadGoals(false);
     state.busy = false;
     loadSessions();
@@ -348,11 +424,13 @@ async function streamTurn(text, image, thinking) {
   try {
     res = await fetch(API + "/api/chat/stream", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: csrfHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ text, image_base64: image,
                              model: state.modelLocked ? state.model : undefined,
                              session_id: state.sessionId, expert: state.expert,
-                             auto_route: prefs.autoRoute })
+                             auto_route: prefs.autoRoute,
+                             think: state.effort === "deep",
+                             effort: state.effort || "fast" })
     });
   } catch (_) { return false; }
   if (!res.ok || !res.body) return false;
@@ -360,7 +438,7 @@ async function streamTurn(text, image, thinking) {
   thinking.remove();
 
   const wrap = document.createElement("div");
-  wrap.className = "flex flex-col items-start gap-3 msg-in";
+  wrap.className = "msg-col msg-in";
   // The steps sit above the answer, and stay: the transcript keeps a record
   // of which agents worked on each reply, the way Gemini shows its tools.
   const work = document.createElement("div");
@@ -368,7 +446,7 @@ async function streamTurn(text, image, thinking) {
   wrap.appendChild(work);
   AgentWork.attach(work);
   const para = document.createElement("div");
-  para.className = "ai-text whitespace-pre-wrap";
+  para.className = "ai-text";
   wrap.appendChild(para);
   thread.appendChild(wrap);
   scrollDown();
@@ -386,6 +464,9 @@ async function streamTurn(text, image, thinking) {
     if (speaking) VoiceQueue.close();
     state.lastAI = (payload && payload.reply) || full;
     para.textContent = state.lastAI;
+    if (typeof setVoiceDisplay === "function" && document.body.classList.contains("voice-mode")) {
+      setVoiceDisplay({ reply: state.lastAI });
+    }
     decorateAI(wrap, state.lastAI, state.lastUser,
                payload ? { grounded: payload.grounded, document: payload.document,
                            sources: payload.sources, files: payload.files,
@@ -423,11 +504,11 @@ async function streamTurn(text, image, thinking) {
     if (sentence) cut = sentence[0];
 
     if (!cut && opening) {
-      const clause = pending.match(/^[\s\S]{12,}?[,;:—–]\s/);
+      const clause = pending.match(/^[\s\S]{10,}?[,;:—–]\s/);
       if (clause) cut = clause[0];
-      else if (pending.length >= 24) {
+      else if (pending.length >= 16) {
         const sp = pending.lastIndexOf(" ");
-        if (sp >= 18) cut = pending.slice(0, sp + 1);
+        if (sp >= 12) cut = pending.slice(0, sp + 1);
       }
     }
 
@@ -481,6 +562,9 @@ async function streamTurn(text, image, thinking) {
           .replace(/^[ \t]*(?:[-*+\u2022]|\d{1,2}[.)])[ \t]+/gm, "")
           .replace(/^[ \t]*#{1,6}[ \t]*/gm, "")
           .replace(/\*\*|\*|`/g, "");
+        if (typeof setVoiceDisplay === "function" && document.body.classList.contains("voice-mode")) {
+          setVoiceDisplay({ reply: para.textContent });
+        }
         scrollDown();
         flushSpeech(false);
       } else if (ev === "done") {
@@ -522,7 +606,7 @@ async function sendFeedback(lastUser, lastAI, correction) {
   setStatus("REFLECTING");
   try {
     const res = await fetch(API + "/api/feedback", {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: csrfHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ last_user_message: lastUser, last_ai_response: lastAI,
                              user_correction: correction, expert: state.expert })
     });
@@ -542,15 +626,14 @@ async function loadRules() {
     list.innerHTML = "";
     if (!rules.length) {
       const li = document.createElement("li");
-      li.className = "text-zinc-600 px-3 py-3";
+      li.className = "rule-empty";
       li.textContent = "Nothing learned yet. Use 👎 on a reply to teach a permanent rule.";
       list.appendChild(li);
       return;
     }
     rules.forEach((r) => {
       const li = document.createElement("li");
-      li.className = "flex items-start gap-3 bg-white/5 px-3 py-2.5";
-      li.style.borderRadius = "var(--r-inner)";
+      li.className = "rule-row";
 
       // Confidence as a vertical meter: the rulebook is weighted, not a flat list.
       const conf = typeof r.confidence === "number" ? r.confidence : 0.55;
@@ -559,26 +642,27 @@ async function loadRules() {
       bar.style.cssText =
         "width:3px;flex:none;border-radius:999px;align-self:stretch;min-height:30px;" +
         "background:linear-gradient(to top," +
-        (conf > .66 ? "#34d399" : conf > .33 ? "#fbbf24" : "#fb7185") +
-        " " + pct + "%, rgba(255,255,255,.12) " + pct + "%);";
+        (conf > .66 ? "#38bdf8" : conf > .33 ? "#fbbf24" : "#fb7185") +
+        " " + pct + "%, var(--line-soft) " + pct + "%);";
 
       const body = document.createElement("div");
-      body.className = "flex-1 min-w-0";
+      body.className = "rule-body";
       const txt = document.createElement("div");
-      txt.className = "leading-relaxed";
+      txt.className = "rule-txt";
       txt.textContent = r.rule_text;
       const meta = document.createElement("div");
-      meta.className = "text-[10px] text-zinc-600 mt-1";
+      meta.className = "rule-meta";
       meta.textContent = pct + "% · applied " + (r.uses || 0) + "\u00d7 · +" +
         (r.hits || 0) + "/\u2212" + (r.misses || 0) +
         (r.source === "consolidated" ? " · learned automatically" : " · taught");
       body.appendChild(txt); body.appendChild(meta);
 
       const del = document.createElement("button");
-      del.className = "press text-zinc-600 hover:text-rose-400 shrink-0 mt-0.5";
+      del.className = "rule-del press";
+      del.title = "Remove rule";
       del.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>';
       del.addEventListener("click", async () => {
-        await fetch(API + "/api/rules/" + r.id, { method: "DELETE" });
+        await fetch(API + "/api/rules/" + r.id, { method: "DELETE", headers: csrfHeaders() });
         loadRules();
       });
 
@@ -592,7 +676,7 @@ async function loadRules() {
                         encodeURIComponent(state.expert))).json();
       const pending = (ls.pending_signals || {})[state.expert] || 0;
       const note = document.createElement("li");
-      note.className = "text-[11px] text-zinc-600 px-3 pt-2";
+      note.className = "rule-note";
       note.textContent = pending
         ? pending + " observation" + (pending === 1 ? "" : "s") +
           " banked · reviewed automatically at " + ls.consolidate_after
@@ -612,7 +696,11 @@ async function loadModels() {
     const data = await res.json();
     if (!data.models.length) throw new Error("empty");
     state.modelList = data.models;
-    if (!state.modelLocked || !data.models.some((m) => m.id === state.model)) {
+    if (typeof prefs !== "undefined" && prefs.modelLocked && prefs.model && data.models.some((m) => m.id === prefs.model)) {
+      state.modelLocked = true;
+      state.model = prefs.model;
+    } else if (!state.modelLocked || !data.models.some((m) => m.id === state.model)) {
+      state.modelLocked = false;
       state.model = data.models.some((m) => m.id === data.default) ? data.default : data.models[0].id;
     }
     const cur = data.models.find((m) => m.id === state.model);
@@ -634,15 +722,36 @@ function renderExpertRail() {
   const me = state.experts.find((e) => e.id === "allrounder") || state.experts[0];
   rail.innerHTML = "";
   if (!me) return;
+  const eff = (state.effort === "medium" || state.effort === "deep") ? state.effort : "fast";
   const badge = document.createElement("div");
   badge.className = "aurora-badge bubble";
   badge.innerHTML =
     '<span class="sheen"></span>'
-    + '<span class="dot" id="auroraDot" style="background:' + me.accent + ';color:' + me.accent + '"></span>'
+    + '<span class="dot liquid-dot dot-' + eff + '" id="auroraDot"></span>'
     + '<span class="aurora-name">' + escapeHtml(me.name) + "</span>"
     + '<span class="aurora-state" id="auroraState">ready</span>'
+    + '<div class="effort-switch" id="effortSwitch" role="group" aria-label="Response speed and thinking">'
+    +   '<button type="button" class="effort-seg press' + (eff === "fast" ? " on" : "") + '" data-effort="fast" aria-pressed="' + String(eff === "fast") + '" title="Fast · Instant voice response"><span class="mode-dot mode-fast"></span><span>Fast</span></button>'
+    +   '<button type="button" class="effort-seg press' + (eff === "medium" ? " on" : "") + '" data-effort="medium" aria-pressed="' + String(eff === "medium") + '" title="Medium · Balanced thinking"><span class="mode-dot mode-medium"></span><span>Medium</span></button>'
+    +   '<button type="button" class="effort-seg press' + (eff === "deep" ? " on" : "") + '" data-effort="deep" aria-pressed="' + String(eff === "deep") + '" title="Deep · Think Extra"><span class="mode-dot mode-deep"></span><span>Deep</span></button>'
+    + '</div>'
     + '<span class="aurora-with" id="auroraWith" hidden></span>';
   rail.appendChild(badge);
+  const sw = document.getElementById("effortSwitch");
+  if (sw) sw.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-effort]");
+    if (!btn) return;
+    e.stopPropagation();
+    if (typeof setEffort === "function") setEffort(btn.dataset.effort, false);
+  });
+  const dot = document.getElementById("auroraDot");
+  if (dot) dot.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const order = ["fast", "medium", "deep"];
+    const next = order[(order.indexOf(state.effort || "fast") + 1) % order.length];
+    if (typeof setEffort === "function") setEffort(next, false);
+  });
+  if (typeof setEffort === "function") setEffort(eff, true);
 }
 
 /* "Calling Quill · Documents & PDFs…" — what the page says while a tool
@@ -744,7 +853,7 @@ function renderHandoff(id) {
   const ex = state.experts.find((e) => e.id === id);
   if (!ex) return;
   const wrap = document.createElement("div");
-  wrap.className = "flex justify-center";
+  wrap.className = "handoff-wrap";
   const chip = document.createElement("div");
   chip.className = "handoff";
   chip.innerHTML =
@@ -762,7 +871,6 @@ async function loadExperts() {
     if (!res.ok) return;
     const data = await res.json();
     state.experts = data.experts;
-    const items = data.experts.map((e) => ({ id: e.id, label: e.name, note: e.title }));
     renderExpertRail();
     applyExpert(state.expert, { instant: true, silent: true });
   } catch (_) { /* offline is fine */ }

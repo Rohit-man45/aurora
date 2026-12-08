@@ -7,7 +7,7 @@ from typing import Any, Dict, List
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from aurora import access, db
+from aurora import access, accounts, db
 from aurora.config import (
     DEFAULT_MODEL,
     EDGE_PITCH,
@@ -58,7 +58,7 @@ def login(req: LoginRequest, request: Request, response: Response) -> Dict[str, 
         time.sleep(0.6)                  # makes guessing slow
         raise HTTPException(status_code=401, detail="That key is not right.")
     response.set_cookie(access.COOKIE, access.token(), max_age=access.COOKIE_DAYS * 86400,
-                        httponly=True, samesite="lax", secure=request.url.scheme == "https")
+                        httponly=True, samesite="lax", secure=accounts.request_is_https(request))
     return {"ok": True}
 
 
@@ -81,8 +81,8 @@ def health(request: Request) -> Dict[str, Any]:
         "languages": LANGUAGES,
         "tts_rate": EDGE_RATE,
         "tts_pitch": EDGE_PITCH,
-        "rules": len(fetch_rules()),
-        "experts": experts()["experts"],
+        "rules": len(fetch_rules(user_id=accounts.current_user_id(request))),
+        "experts": experts(request)["experts"],
         "default_expert": DEFAULT_EXPERT,
         "quota": quota_snapshot(resolve_model(None, expert=DEFAULT_EXPERT)),
         "providers": [{"id": pid, "label": spec["label"], "ready": provider_ready(pid),
@@ -112,8 +112,9 @@ def models(refresh: bool = False) -> Dict[str, Any]:
 
 
 @router.get("/api/experts")
-def experts() -> Dict[str, Any]:
-    rule_counts = db.rules.count_by_expert()
+def experts(request: Request = None) -> Dict[str, Any]:  # type: ignore[assignment]
+    uid = accounts.current_user_id(request) if request else None
+    rule_counts = db.rules.count_by_expert(user_id=uid)
     return {
         "default": DEFAULT_EXPERT,
         "experts": [{"id": eid, "name": ex["name"], "title": ex["title"],

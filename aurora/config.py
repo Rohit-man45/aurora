@@ -29,8 +29,8 @@ STATIC_DIR = os.path.join(
 # Microsoft — the warmest of the en-US neural set. A touch slower and slightly
 # lifted in pitch reads as friendlier and less clipped than the flat default.
 EDGE_VOICE = os.getenv("EDGE_TTS_VOICE", "en-US-AvaMultilingualNeural")
-EDGE_RATE = os.getenv("EDGE_TTS_RATE", "-6%")
-EDGE_PITCH = os.getenv("EDGE_TTS_PITCH", "+3Hz")
+EDGE_RATE = os.getenv("EDGE_TTS_RATE", "+4%")
+EDGE_PITCH = os.getenv("EDGE_TTS_PITCH", "+0Hz")
 OPENAI_VOICE = os.getenv("OPENAI_TTS_VOICE", "nova")
 
 # Offered to the client so the voice can be switched without a restart.

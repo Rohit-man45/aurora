@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
@@ -71,10 +72,17 @@ def _str(desc: str, required: bool = False) -> Dict[str, Any]:
 # The tools
 # --------------------------------------------------------------------------- #
 
+# Per-call authenticated user id, set in dispatch() so multi-tenant DB queries
+# isolate each user while keeping parameterless test stubs compatible.
+_TOOL_USER_ID: ContextVar[Optional[int]] = ContextVar("aurora_tool_uid", default=None)
+
+
 def _search_documents(query: str, *, expert: str, session_id: str) -> Dict[str, Any]:
-    hits = library_search(query)
+    uid = _TOOL_USER_ID.get()
+    hits = library_search(query, user_id=uid) if uid is not None else library_search(query)
     if not hits:
-        names = [d["name"] for d in library_list()][:8]
+        docs = library_list(user_id=uid) if uid is not None else library_list()
+        names = [d["name"] for d in docs][:8]
         return {"found": 0,
                 "note": ("Nothing in the library matched. Documents available: "
                          + (", ".join(names) if names else "none uploaded yet."))}
@@ -89,7 +97,8 @@ def _search_web(query: str, *, expert: str, session_id: str) -> Dict[str, Any]:
 
 
 def _recall_memory(query: str, *, expert: str, session_id: str) -> Dict[str, Any]:
-    rows = recall(expert, query)
+    uid = _TOOL_USER_ID.get()
+    rows = recall(expert, query, user_id=uid) if uid is not None else recall(expert, query)
     return {"found": len(rows),
             "memories": [r["text"] for r in rows],
             "note": ("These are notes from EARLIER conversations. Never present one "
@@ -104,7 +113,10 @@ def _set_reminder(subject: str, when: str, *, expert: str, session_id: str) -> D
     if not parsed:
         return {"ok": False,
                 "note": f"Could not work out a time from {when!r}. Ask for a clearer time."}
-    saved = reminder_add(parsed["subject"], parsed["due_at"], expert, session_id)
+    uid = _TOOL_USER_ID.get()
+    saved = (reminder_add(parsed["subject"], parsed["due_at"], expert, session_id, user_id=uid)
+             if uid is not None
+             else reminder_add(parsed["subject"], parsed["due_at"], expert, session_id))
     return {"ok": True, "subject": saved["subject"], "due_at": saved["due_at"],
             "spoken": say_when(saved["due_at"]), "id": saved.get("id")}
 
@@ -112,7 +124,10 @@ def _set_reminder(subject: str, when: str, *, expert: str, session_id: str) -> D
 def _set_goal(request: str, when: str = "", *, expert: str, session_id: str) -> Dict[str, Any]:
     """Something to follow up on by itself, later or on a schedule. Like a
     reminder, the model passes the person's words and the code parses them."""
-    made = goal_add(request, when, expert, session_id)
+    uid = _TOOL_USER_ID.get()
+    made = (goal_add(request, when, expert, session_id, user_id=uid)
+            if uid is not None
+            else goal_add(request, when, expert, session_id))
     if not made["ok"]:
         return {"ok": False, "note": made["note"]}
     return {"ok": True, "schedule": made["schedule"], "first": made["first"], "id": made["id"],
@@ -120,7 +135,8 @@ def _set_goal(request: str, when: str = "", *, expert: str, session_id: str) -> 
 
 
 def _list_reminders(*, expert: str, session_id: str) -> Dict[str, Any]:
-    items = reminder_list()
+    uid = _TOOL_USER_ID.get()
+    items = reminder_list(user_id=uid) if uid is not None else reminder_list()
     return {"count": len(items),
             "reminders": [{"subject": r["subject"], "due_at": r["due_at"]} for r in items[:12]]}
 
@@ -134,7 +150,8 @@ def _show_in_page(request: str, *, expert: str, session_id: str) -> Dict[str, An
     wants = resolve_view(request)
     if not wants:
         return {"ok": False, "note": f"Nothing playable or openable in {request!r}."}
-    view = view_payload(wants, session_id)
+    uid = _TOOL_USER_ID.get()
+    view = view_payload(wants, session_id, user_id=uid) if uid is not None else view_payload(wants, session_id)
     if not view.get("ok"):
         return {"ok": False, "note": view.get("say") or "That could not be opened."}
     return {"ok": True, "kind": view.get("kind"), "say": view.get("say"), "_view": view}
@@ -149,7 +166,8 @@ def _lookup_references(subject: str, *, expert: str, session_id: str) -> Dict[st
 
 
 def _standing_advice(*, expert: str, session_id: str) -> Dict[str, Any]:
-    items = standing_open(expert)
+    uid = _TOOL_USER_ID.get()
+    items = standing_open(expert, user_id=uid) if uid is not None else standing_open(expert)
     return {"count": len(items),
             "advice": [{"statement": i["statement"], "kind": i["kind"],
                         "invalidators": i.get("invalidators")} for i in items[:10]],
@@ -419,11 +437,12 @@ def schemas(names: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     return [t.schema() for n, t in TOOLS.items() if names is None or n in names]
 
 
-def dispatch(name: str, arguments: str, *, expert: str, session_id: str) -> Dict[str, Any]:
+def dispatch(name: str, arguments: str, *, expert: str, session_id: str,
+             user_id: Optional[int] = None) -> Dict[str, Any]:
     """Run one tool call. Never raises: a failure is an observation.
 
-    `expert` and `session_id` are bound here rather than accepted from the
-    model — the model chooses what to do, never whose data to do it to."""
+    `expert`, `session_id`, and `user_id` are bound here rather than accepted
+    from the model — the model chooses what to do, never whose data to do it to."""
     tool = TOOLS.get(name)
     if tool is None:
         return {"error": f"No tool called {name!r}. Available: {', '.join(TOOLS)}."}
@@ -439,10 +458,13 @@ def dispatch(name: str, arguments: str, *, expert: str, session_id: str) -> Dict
     if missing:
         return {"error": f"Missing required argument(s): {', '.join(missing)}."}
     clean = {k: v for k, v in args.items() if k in wanted}
+    token = _TOOL_USER_ID.set(user_id)
     try:
         return tool.run(**clean, expert=expert, session_id=session_id)
     except Exception as exc:                       # network, provider, parsing
         return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    finally:
+        _TOOL_USER_ID.reset(token)
 
 
 def presentation(name: str, arguments: str = "") -> Dict[str, Any]:

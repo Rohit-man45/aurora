@@ -12,7 +12,7 @@ agent loop that checks is_on() for it.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from aurora import db
 from aurora.skills.web import search_engine
@@ -25,17 +25,17 @@ CONNECTORS = {
 }
 
 
-def is_on(connector_id: str) -> bool:
-    return connector_id in CONNECTORS and db.connectors.enabled(connector_id)
+def is_on(connector_id: str, user_id: Optional[int] = None) -> bool:
+    return connector_id in CONNECTORS and db.connectors.enabled(connector_id, user_id=user_id)
 
 
-def set_on(connector_id: str, on: bool) -> None:
-    db.connectors.set_enabled(connector_id, on)
+def set_on(connector_id: str, on: bool, user_id: Optional[int] = None) -> None:
+    db.connectors.set_enabled(connector_id, on, user_id=user_id)
 
 
-def listing() -> List[Dict[str, Any]]:
-    """Every connector, whether it is on, and what is behind it."""
-    states = db.connectors.all_states()
+def listing(user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Every connector, whether it is on for `user_id`, and what is behind it."""
+    states = db.connectors.all_states(user_id=user_id)
     return [{"id": cid, "name": c["name"], "description": c["description"],
              "enabled": states.get(cid, False),
              "engine": search_engine() if cid == "web" else None}
