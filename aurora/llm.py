@@ -23,9 +23,8 @@ import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-import httpx
 from fastapi import HTTPException
-from openai import OpenAI
+from openai import OpenAI, Timeout
 
 from aurora import db
 from aurora.config import DAILY_QUOTA, DEFAULT_MODEL, PROVIDER_QUOTA
@@ -136,7 +135,7 @@ def client(provider: str) -> OpenAI:
         _clients[cache_key] = OpenAI(
             api_key=key,
             base_url=spec["base_url"],
-            timeout=httpx.Timeout(connect=4.0, read=45.0, write=30.0, pool=5.0),
+            timeout=Timeout(connect=4.0, read=45.0, write=30.0, pool=5.0),
             max_retries=0,
             default_headers=headers,
         )

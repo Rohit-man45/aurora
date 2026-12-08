@@ -737,3 +737,17 @@ def test_level13_live_bug_fixes_tts_range_session_docs_models_entity(client, mon
     prefixed = rem_mod.parse_reminder("no no automatically remind me at 9:50 tonight with automatically pinging me", now_pm)
     assert prefixed is not None and prefixed["due_at"] == "2026-11-28 21:50:00"
     assert not prefixed["subject"].lower().startswith("no no")
+
+
+def test_llm_client_uses_openai_timeout(monkeypatch):
+    import openai
+    from aurora import llm
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-timeout-key")
+    c = llm.client("gemini")
+    try:
+        assert isinstance(c.timeout, openai.Timeout)
+        # Ensure openai's own Timeout passes its internal HTTP client validation cleanly.
+        assert c.timeout.connect == 4.0 and c.timeout.read == 45.0
+    finally:
+        llm._clients.pop(("gemini", "test-timeout-key"), None)
