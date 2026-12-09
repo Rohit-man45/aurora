@@ -91,7 +91,17 @@ const AuthFlow = (() => {
   let pendingTarget = "";
   let pendingKind = "email";
   let resendTimer = 0;
+  let hasServerUsers = false;
   let authCaps = { google: false, apple: false, sms: false, smtp: false };
+
+  function isLocalOrigin() {
+    const h = (window.location && window.location.hostname) || "";
+    return !h || h === "localhost" || h === "127.0.0.1" || h === "::1";
+  }
+
+  function canDeliverCode() {
+    return !!(authCaps.smtp || authCaps.sms || isLocalOrigin());
+  }
 
   function clearAuthFeedback() {
     const err = el("authError");
@@ -100,15 +110,33 @@ const AuthFlow = (() => {
     if (sc) sc.hidden = true;
   }
 
-  function showAuthError(msg) {
+  function showAuthError(msg, opts = {}) {
     const sc = el("authSetupCard");
     if (sc) sc.hidden = true;
     const err = el("authError");
-    if (err) { err.textContent = msg; err.hidden = false; }
+    if (!err) return;
+    err.textContent = "";
+    const span = document.createElement("span");
+    span.textContent = msg;
+    err.appendChild(span);
+    if (opts.offerRegister || opts.offerLogin) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "auth-err-action press";
+      btn.textContent = opts.offerRegister ? "Switch to Create account →" : "Switch to Sign in →";
+      btn.addEventListener("click", () => {
+        authMethod = "password";
+        pwAction = opts.offerRegister ? "register" : "login";
+        paintAuthView();
+      });
+      err.appendChild(btn);
+    }
+    err.hidden = false;
   }
 
   function applyAuthCaps(me) {
     if (!me) return;
+    hasServerUsers = !!me.has_users;
     authCaps = {
       google: !!me.google_oauth_configured,
       apple: !!me.apple_oauth_configured,
@@ -131,9 +159,13 @@ const AuthFlow = (() => {
       if (authCaps.smtp && authCaps.sms) {
         status.textContent = "Verification codes send directly to your inbox or mobile.";
       } else if (authCaps.smtp) {
-        status.textContent = "Email codes send to your inbox · Local/mobile codes save to otp_codes.txt (30s).";
-      } else {
+        status.textContent = isLocalOrigin()
+          ? "Email codes send to your inbox · Local/mobile codes save to otp_codes.txt (30s)."
+          : "Email codes send directly to your inbox.";
+      } else if (isLocalOrigin()) {
         status.textContent = "Local mode: codes save to otp_codes.txt and auto-delete after 30s.";
+      } else {
+        status.textContent = "Email/SMS codes aren't enabled on this server — use the Password tab instead.";
       }
     }
   }
@@ -218,7 +250,8 @@ const AuthFlow = (() => {
     paintAuthView(delivery, provider);
   }
 
-  function showAuthGate() {
+  function showAuthGate(hasUsers) {
+    if (typeof hasUsers === "boolean") hasServerUsers = hasUsers;
     document.body.classList.add("auth-gate");
     document.body.classList.remove("onboarding-open");
     document.documentElement.setAttribute("data-theme", "dark");
@@ -237,6 +270,8 @@ const AuthFlow = (() => {
     const onb = el("onboardOverlay");
     if (onb) onb.hidden = true;
     authStep = "email";
+    authMethod = canDeliverCode() ? "code" : "password";
+    pwAction = hasServerUsers ? "login" : "register";
     paintAuthView();
   }
 
@@ -381,8 +416,22 @@ const AuthFlow = (() => {
   function wireAuth() {
     const tabC = el("authTabCode");
     const tabP = el("authTabPassword");
-    if (tabC) tabC.addEventListener("click", () => { authMethod = "code"; authStep = "email"; paintAuthView(); });
-    if (tabP) tabP.addEventListener("click", () => { authMethod = "password"; paintAuthView(); });
+    if (tabC) {
+      tabC.addEventListener("click", () => {
+        const emIn = el("authEmail");
+        const pwEm = el("authPwEmail");
+        if (emIn && !emIn.value.trim() && pwEm && pwEm.value.trim()) emIn.value = pwEm.value.trim();
+        authMethod = "code"; authStep = "email"; paintAuthView();
+      });
+    }
+    if (tabP) {
+      tabP.addEventListener("click", () => {
+        const emIn = el("authEmail");
+        const pwEm = el("authPwEmail");
+        if (pwEm && !pwEm.value.trim() && emIn && emIn.value.includes("@")) pwEm.value = emIn.value.trim();
+        authMethod = "password"; paintAuthView();
+      });
+    }
 
     const togPw = el("authPwToggleAction");
     if (togPw) {
@@ -444,7 +493,14 @@ const AuthFlow = (() => {
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
-            showAuthError(data.detail || "Authentication failed.");
+            const msg = data.detail || "Authentication failed.";
+            if (pwAction === "login" && res.status === 401) {
+              showAuthError(msg, { offerRegister: true });
+            } else if (pwAction === "register" && res.status === 409) {
+              showAuthError(msg, { offerLogin: true });
+            } else {
+              showAuthError(msg);
+            }
             return;
           }
           await completeLoginPayload(data);
@@ -796,13 +852,13 @@ const AuthFlow = (() => {
     state.mediaConnectors = {};
     if (typeof closeSettings === "function") closeSettings();
     if (typeof renderAccountBadge === "function") renderAccountBadge();
+    let nextHasUsers = true;
     try {
       const me = await fetch(API + "/api/auth/me").then((r) => r.json());
       applyAuthCaps(me);
+      nextHasUsers = !!(me && me.has_users);
     } catch (_) {}
-    authMethod = "code";
-    pwAction = "login";
-    showAuthGate(true);
+    showAuthGate(nextHasUsers);
     toast("Signed out securely.", 1800);
   }
 

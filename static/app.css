@@ -2423,10 +2423,17 @@ body.onboarding-open #dock, body.onboarding-open #miniPlayer {
 .auth-hint[hidden] { display: none; }
 .auth-resend-row { display: flex; justify-content: center; margin-top: -2px; }
 .auth-err {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
   padding: 9px 12px; border-radius: 12px; font-size: 12.5px; line-height: 1.4;
   color: #fecdd3; background: rgba(244,63,94,.16); border: 1px solid rgba(251,113,133,.36);
 }
 .auth-err[hidden] { display: none; }
+.auth-err-action {
+  padding: 0; border: 0; background: transparent;
+  font-size: 12px; font-weight: 640; color: #bae6fd; cursor: pointer; text-align: left;
+  transition: color 150ms ease;
+}
+.auth-err-action:hover { color: #ffffff; text-decoration: underline; }
 .auth-go {
   margin-top: 2px; width: 100%; padding: 12.5px 16px; border-radius: 14px;
   font-size: 14.5px; font-weight: 640;
@@ -2440,7 +2447,7 @@ body.onboarding-open #dock, body.onboarding-open #miniPlayer {
 }
 .auth-seg[hidden] { display: none; }
 .auth-seg-btn {
-  padding: 8px 10px; border-radius: 10px; font-size: 13px; font-weight: 600;
+  min-width: 0; padding: 8px 10px; border-radius: 10px; font-size: 13px; font-weight: 600;
   color: rgba(226,232,240,.66); background: transparent; border: 1px solid transparent;
   transition: background 160ms ease, color 160ms ease, border-color 160ms ease;
 }
@@ -2489,6 +2496,7 @@ body.onboarding-open #dock, body.onboarding-open #miniPlayer {
 }
 .auth-oauth-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .auth-oauth-btn {
+  min-width: 0; overflow: hidden; white-space: nowrap;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   padding: 11px 10px; border-radius: 14px; font-size: 13.5px; font-weight: 600;
   color: #f8fafc; background: rgba(255,255,255,.07);
@@ -2529,7 +2537,13 @@ body.onboarding-open #dock, body.onboarding-open #miniPlayer {
 }
 
 @media (max-width: 480px) {
-  .auth-glass-capsule { padding: 28px 22px 22px; border-radius: 24px; }
+  .auth-glass-capsule { padding: 26px 20px 22px; border-radius: 24px; }
+  .auth-oauth-row { gap: 8px; }
+  .auth-oauth-btn { padding: 10px 8px; gap: 6px; font-size: 13px; }
+}
+@media (max-width: 350px) {
+  .auth-glass-capsule { padding: 24px 16px 20px; }
+  .auth-oauth-row { grid-template-columns: 1fr; }
 }
 
 /* Post-Signup Onboarding Wizard */

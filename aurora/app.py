@@ -31,6 +31,10 @@ async def lifespan(_: FastAPI):
         db.users.purge_expired_auth_rows()
     except Exception:
         pass
+    try:
+        accounts.ensure_bootstrap_user()
+    except Exception:
+        pass
     def masked(env: str) -> str:
         val = os.getenv(env, "").strip()
         if not val:

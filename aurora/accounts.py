@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 from typing import Any, Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
@@ -199,8 +200,34 @@ def login_user(email: str, password: str, *, client_key: str) -> Dict[str, Any]:
     ok = verify_password(password or "", stored)
     if not user or not ok:
         record_auth_failure(rate_key)
+        if not user and db.users.count_users() == 0:
+            raise HTTPException(
+                status_code=401,
+                detail="No account exists on this server yet — click Create account to set one up.",
+            )
         raise HTTPException(status_code=401, detail="Invalid email or password.")
     clear_auth_failures(rate_key)
+    return user
+
+
+def ensure_bootstrap_user() -> Optional[Dict[str, Any]]:
+    """Optionally seed an owner/demo account from env vars on ephemeral hosts (e.g., Render Free)."""
+    raw_email = os.getenv("AURORA_DEFAULT_EMAIL", "").strip()
+    raw_pw = os.getenv("AURORA_DEFAULT_PASSWORD", "")
+    if not raw_email or len(raw_pw) < 8:
+        return None
+    clean_email = validate_email(raw_email)
+    existing = db.users.get_by_email(clean_email)
+    if existing:
+        return existing
+    name = os.getenv("AURORA_DEFAULT_NAME", "").strip()[:80]
+    focus = os.getenv("AURORA_DEFAULT_FOCUS", "").strip()[:200]
+    user = db.users.create_user(clean_email, hash_password(raw_pw), name=name)
+    if name:
+        db.users.update_profile(int(user["id"]), name=name, onboarded=True, focus=focus or "Everyday companion")
+        _remember_owner_name(name, user_id=int(user["id"]))
+        user = db.users.get_by_id(int(user["id"])) or user
+    print(f"[aurora-auth] Bootstrapped default account: {clean_email}", flush=True)
     return user
 
 

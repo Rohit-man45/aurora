@@ -19,3 +19,4 @@ services:
         value: "20"
       # Optional keys you can add in Render Dashboard -> Environment after deploying:
       # GROQ_API_KEY, OPENROUTER_API_KEY, AURORA_ACCESS_KEY, BRAVE_API_KEY, TAVILY_API_KEY
+      # Optional persistent login account across free sleeps: AURORA_DEFAULT_EMAIL, AURORA_DEFAULT_PASSWORD, AURORA_DEFAULT_NAME

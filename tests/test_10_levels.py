@@ -751,3 +751,33 @@ def test_llm_client_uses_openai_timeout(monkeypatch):
         assert c.timeout.connect == 4.0 and c.timeout.read == 45.0
     finally:
         llm._clients.pop(("gemini", "test-timeout-key"), None)
+
+
+def test_bootstrap_user_and_empty_db_login_guidance(monkeypatch):
+    from aurora import accounts, db
+
+    monkeypatch.delenv("AURORA_AUTHORIZED_EMAILS", raising=False)
+    monkeypatch.delenv("AURORA_AUTHORIZED_PHONES", raising=False)
+    c = TestClient(app)
+
+    # Empty DB password login returns clear guidance instead of generic mismatch.
+    assert db.users.count_users() == 0
+    bad_empty = c.post("/api/auth/login", json={"email": "missing@example.com", "password": "StrongPassword1!"})
+    assert bad_empty.status_code == 401
+    assert "Create account" in bad_empty.json()["detail"]
+
+    # Configured default account auto-provisions once on startup and survives logins cleanly.
+    monkeypatch.setenv("AURORA_DEFAULT_EMAIL", "owner@demo.local")
+    monkeypatch.setenv("AURORA_DEFAULT_PASSWORD", "OwnerPass123!")
+    monkeypatch.setenv("AURORA_DEFAULT_NAME", "Rohit")
+    seeded = accounts.ensure_bootstrap_user()
+    assert seeded is not None and seeded["email"] == "owner@demo.local" and seeded["onboarded"] == 1
+    assert accounts.ensure_bootstrap_user()["id"] == seeded["id"]
+
+    ok = c.post("/api/auth/login", json={"email": "owner@demo.local", "password": "OwnerPass123!"})
+    assert ok.status_code == 200 and ok.json()["user"]["name"] == "Rohit"
+
+    # Once at least one user exists, unknown emails return standard generic error.
+    bad_nonempty = c.post("/api/auth/login", json={"email": "other@example.com", "password": "WrongPassword!"})
+    assert bad_nonempty.status_code == 401
+    assert bad_nonempty.json()["detail"] == "Invalid email or password."
