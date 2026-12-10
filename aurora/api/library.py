@@ -8,6 +8,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, HTTPException, Request, UploadFile
 
 from aurora import accounts
+from aurora.schemas import ClearedResponse, ItemStatusResponse
 from aurora.skills.documents import process_document, read_upload_bytes
 from aurora.skills.library import library_add, library_list, library_remove, library_search
 
@@ -42,7 +43,7 @@ def search_document(doc_id: int, request: Request, q: str = "") -> Dict[str, Any
     return {"passages": library_search(q, doc_id=doc_id, user_id=uid)}
 
 
-@router.delete("/api/library/{doc_id}")
+@router.delete("/api/library/{doc_id}", response_model=ItemStatusResponse)
 def delete_document(doc_id: int, request: Request) -> Dict[str, Any]:
     uid = accounts.current_user_id(request)
     if not library_remove(doc_id, user_id=uid):
@@ -50,7 +51,7 @@ def delete_document(doc_id: int, request: Request) -> Dict[str, Any]:
     return {"status": "deleted", "id": doc_id}
 
 
-@router.delete("/api/library")
+@router.delete("/api/library", response_model=ClearedResponse)
 def clear_library(request: Request) -> Dict[str, Any]:
     uid = accounts.current_user_id(request)
     return {"status": "cleared", "removed": library_remove(user_id=uid)}

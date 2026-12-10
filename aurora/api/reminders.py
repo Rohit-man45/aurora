@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from aurora import accounts
 from aurora.experts import DEFAULT_EXPERT
-from aurora.schemas import ReminderRequest
+from aurora.schemas import ItemStatusResponse, ReminderRequest, RemindersClearedResponse
 from aurora.skills.reminders import reminder_add, reminder_done, reminder_list, reminders_due, say_when
 
 router = APIRouter(tags=["reminders"])
@@ -36,7 +36,7 @@ def add_reminder(req: ReminderRequest, request: Request) -> Dict[str, Any]:
     return reminder
 
 
-@router.post("/api/reminders/{reminder_id}/done")
+@router.post("/api/reminders/{reminder_id}/done", response_model=ItemStatusResponse)
 def complete_reminder(reminder_id: int, request: Request) -> Dict[str, Any]:
     uid = accounts.current_user_id(request)
     if not reminder_done(reminder_id, user_id=uid):
@@ -44,7 +44,7 @@ def complete_reminder(reminder_id: int, request: Request) -> Dict[str, Any]:
     return {"status": "done", "id": reminder_id}
 
 
-@router.delete("/api/reminders")
+@router.delete("/api/reminders", response_model=RemindersClearedResponse)
 def clear_reminders(request: Request) -> Dict[str, Any]:
     """Marks every open reminder done."""
     uid = accounts.current_user_id(request)

@@ -7,7 +7,7 @@ from typing import Any, Dict, List
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from aurora import access, accounts, db
+from aurora import access, accounts, db, security
 from aurora.config import (
     DEFAULT_MODEL,
     EDGE_PITCH,
@@ -33,7 +33,7 @@ from aurora.llm import (
     split_ref,
 )
 from aurora.planner import MAX_STEPS, planner_models
-from aurora.schemas import LoginRequest
+from aurora.schemas import LoginRequest, OkResponse
 from aurora.skills import catalog
 from aurora.tools import TOOLS
 from aurora.voice import tts_engine
@@ -49,14 +49,22 @@ def safe_fastest() -> str:
         return DEFAULT_MODEL
 
 
-@router.post("/api/login")
+@router.post("/api/login", response_model=OkResponse)
 def login(req: LoginRequest, request: Request, response: Response) -> Dict[str, Any]:
     """Swap the access key for a cookie. Only needed when AURORA_ACCESS_KEY is set."""
     if not access.required():
         return {"ok": True}
+    rate_key = f"access:{accounts.client_ip(request)}"
+    if not security.check_rate_limit(rate_key):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed access-key attempts. Wait a few minutes and try again.",
+        )
     if not access.key_matches(req.key):
-        time.sleep(0.6)                  # makes guessing slow
+        security.record_auth_failure(rate_key)
+        time.sleep(0.3)                  # makes guessing slow without blocking long
         raise HTTPException(status_code=401, detail="That key is not right.")
+    security.clear_auth_failures(rate_key)
     response.set_cookie(access.COOKIE, access.token(), max_age=access.COOKIE_DAYS * 86400,
                         httponly=True, samesite="lax", secure=accounts.request_is_https(request))
     return {"ok": True}

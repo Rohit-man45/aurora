@@ -10,7 +10,7 @@ from aurora import accounts, db
 from aurora.llm import EMBED_MODEL
 from aurora.memory import remember
 from aurora.router import expert_or_default
-from aurora.schemas import MemoryRequest
+from aurora.schemas import ClearedResponse, ItemStatusResponse, MemoryRequest
 
 router = APIRouter(tags=["memory"])
 
@@ -36,7 +36,7 @@ def add_memory(req: MemoryRequest, request: Request) -> Dict[str, Any]:
     return {"status": "stored", "id": memory_id, "expert": eid}
 
 
-@router.delete("/api/memory/{memory_id}")
+@router.delete("/api/memory/{memory_id}", response_model=ItemStatusResponse)
 def delete_memory(memory_id: int, request: Request) -> Dict[str, Any]:
     uid = accounts.current_user_id(request)
     if db.memories.delete(memory_id, user_id=uid) == 0:
@@ -44,7 +44,7 @@ def delete_memory(memory_id: int, request: Request) -> Dict[str, Any]:
     return {"status": "deleted", "id": memory_id}
 
 
-@router.delete("/api/memory")
+@router.delete("/api/memory", response_model=ClearedResponse)
 def clear_memories(request: Request, expert: Optional[str] = None) -> Dict[str, Any]:
     uid = accounts.current_user_id(request)
     removed = db.memories.delete_all(expert_or_default(expert) if expert else None, user_id=uid)
