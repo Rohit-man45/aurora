@@ -161,3 +161,16 @@ def test_fast_greeting_skips_web_and_speakable_drops_citation_numbers():
     assert spoken_text("Paris is the capital [1].") == "Paris is the capital [1]."
     from aurora.voice import speakable
     assert speakable("Paris is the capital [1].") == "Paris is the capital."
+
+
+def test_cross_platform_time_formatting():
+    from aurora.skills.media import _spoken_when
+    from aurora.skills.reminders import say_when
+    from aurora.tools import _current_time
+
+    assert say_when("2026-09-16 21:00:00", NOW) == "at 9:00 pm"
+    assert say_when("2026-09-17 09:05:00", NOW) == "tomorrow at 9:05 am"
+    assert say_when("2026-09-25 08:30:00", NOW) == "25 September at 8:30 am"
+    assert _spoken_when(dt.datetime(2026, 9, 5, 9, 5)) == "Saturday 5 September at 9:05 am"
+    now_info = _current_time(expert="allrounder", session_id="t-time")
+    assert "iso" in now_info and "spoken" in now_info
