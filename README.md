@@ -347,3 +347,10 @@ Enter to send, Shift + Enter for a new line.
 - Goals that change course: a follow-up that notices "still five hours a
   night, three weeks running" and suggests something different, rather than
   asking the same question each time.
+
+---
+
+## Contributors
+
+- **[Rohit-man45](https://github.com/Rohit-man45)**
+- **[Cerigx5](https://github.com/Cerigx5)**
