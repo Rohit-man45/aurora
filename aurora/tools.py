@@ -301,8 +301,9 @@ def _reshape_image(shape: str = "square", *,
 
 def _current_time(*, expert: str, session_id: str) -> Dict[str, Any]:
     now = dt.datetime.now()
+    clock = now.strftime("%I:%M %p").lstrip("0").lower()
     return {"iso": now.isoformat(timespec="minutes"),
-            "spoken": now.strftime("%A %d %B %Y, %-I:%M %p").replace("AM", "am").replace("PM", "pm")}
+            "spoken": f"{now.strftime('%A %d %B %Y')}, {clock}"}
 
 
 TOOLS: Dict[str, Tool] = {t.name: t for t in [

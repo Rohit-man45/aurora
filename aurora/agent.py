@@ -1029,7 +1029,9 @@ def check_in(goal: Dict[str, Any]) -> Dict[str, Any]:
     # Their own recent words, quoted: a fast model picks up what it is shown.
     said = [r["content"][:200] for r in db.sessions.history(session_id, 12, user_id=uid)
             if r["role"] == "user" and r["content"] and r["content"] != goal["task"]][-3:]
-    prompt = CHECK_IN_PROMPT.format(task=goal["task"], now=time.strftime("%A %-d %B, %-I:%M %p"),
+    lt = time.localtime()
+    now_str = f"{time.strftime('%A', lt)} {lt.tm_mday} {time.strftime('%B', lt)}, {time.strftime('%I:%M %p', lt).lstrip('0')}"
+    prompt = CHECK_IN_PROMPT.format(task=goal["task"], now=now_str,
                                     said="; ".join(f'"{t}"' for t in said) or "nothing yet")
     turn = Turn(text=prompt, session_id=session_id,
                 expert_req=goal["expert"], auto_route=False, user_id=uid, scheduled=True)

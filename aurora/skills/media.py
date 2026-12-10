@@ -665,7 +665,8 @@ def _ics(title: str, begin: dt.datetime, end: dt.datetime, notes: str) -> str:
 
 
 def _spoken_when(d: dt.datetime) -> str:
-    return d.strftime("%A %-d %B at %-I:%M %p").replace("AM", "am").replace("PM", "pm")
+    clock = d.strftime("%I:%M %p").lstrip("0").lower()
+    return f"{d.strftime('%A')} {d.day} {d.strftime('%B')} at {clock}"
 
 
 # ── what each kind of viewer request shows ────────────────────────────────

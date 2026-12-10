@@ -49,8 +49,9 @@ QUESTION = re.compile(r"^\s*(what|which|when|why|how|did|do|does|have|has|is|are
 
 def _clock(t: dt.datetime) -> str:
     """9am, 7:30pm."""
-    fmt = "%-I%p" if t.minute == 0 else "%-I:%M%p"
-    return t.strftime(fmt).lower()
+    hour = t.hour % 12 or 12
+    ampm = t.strftime("%p").lower()
+    return f"{hour}{ampm}" if t.minute == 0 else f"{hour}:{t.minute:02d}{ampm}"
 
 
 def _next_at(now: dt.datetime, at: Tuple[int, int]) -> dt.datetime:

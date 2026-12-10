@@ -230,10 +230,11 @@ def say_when(due_at: str, now: Optional[dt.datetime] = None) -> str:
     if delta < 5400:
         mins = max(1, round(delta / 60))
         return f"in {mins} minute{'s' if mins != 1 else ''}"
+    clock = due.strftime("%I:%M %p").lstrip("0").lower()
     if delta < 86400 and due.date() == now.date():
-        return f"at {due.strftime('%-I:%M %p').lower()}"
+        return f"at {clock}"
     if due.date() == (now + dt.timedelta(days=1)).date():
-        return f"tomorrow at {due.strftime('%-I:%M %p').lower()}"
+        return f"tomorrow at {clock}"
     if delta < 604800:
-        return f"{due.strftime('%A')} at {due.strftime('%-I:%M %p').lower()}"
-    return due.strftime("%-d %B at %-I:%M %p").lower()
+        return f"{due.strftime('%A')} at {clock}"
+    return f"{due.day} {due.strftime('%B')} at {clock}"
