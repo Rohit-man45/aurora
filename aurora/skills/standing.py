@@ -158,8 +158,8 @@ def standing_all(limit: int = 60, user_id: Optional[int] = None) -> List[Dict[st
 
 
 def standing_close(item_id: int, status: str, because: str = "",
-                   instead: str = "", user_id: Optional[int] = None) -> None:
-    db.standing.close(item_id, status, because, instead, user_id=user_id)
+                   instead: str = "", user_id: Optional[int] = None) -> int:
+    return db.standing.close(item_id, status, because, instead, user_id=user_id)
 
 
 def extract_standing(session_id: str, expert: str,
@@ -239,7 +239,7 @@ def reexamine_standing(evidence: str, expert: Optional[str] = None,
         because = str(v.get("because") or "").strip()
         instead = str(v.get("instead") or "").strip()
         standing_close(iid, "unsafe" if verdict == "unsafe" else "obsolete",
-                       because, instead)
+                       because, instead, user_id=user_id)
         raised.append({"id": iid, "kind": item["kind"], "expert": item["expert"],
                        "statement": item["statement"], "verdict": verdict,
                        "invalidator": claimed,

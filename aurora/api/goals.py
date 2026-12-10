@@ -7,7 +7,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, HTTPException, Request
 
 from aurora import accounts, db, scheduler
-from aurora.schemas import CheckInSeen, GoalRequest
+from aurora.schemas import CheckInSeen, GoalRequest, ItemStatusResponse
 from aurora.skills.goals import goal_add, goal_list
 
 router = APIRouter(tags=["goals"])
@@ -62,7 +62,7 @@ def check_in_seen(goal_id: int, req: CheckInSeen, request: Request) -> Dict[str,
     return {"status": "seen", "id": goal_id, "session_id": session_id}
 
 
-@router.delete("/api/goals/{goal_id}")
+@router.delete("/api/goals/{goal_id}", response_model=ItemStatusResponse)
 def stop_goal(goal_id: int, request: Request) -> Dict[str, Any]:
     uid = accounts.current_user_id(request)
     if db.goals.stop(goal_id, user_id=uid) == 0:

@@ -21,7 +21,13 @@ from aurora.learning import (
 )
 from aurora.memory import consolidate_expert
 from aurora.router import expert_or_default
-from aurora.schemas import FeedbackRequest, FeedbackResponse, RuleModel
+from aurora.schemas import (
+    ClearedResponse,
+    FeedbackRequest,
+    FeedbackResponse,
+    ItemStatusResponse,
+    RuleModel,
+)
 
 router = APIRouter(tags=["learning"])
 
@@ -79,7 +85,7 @@ def list_rules(request: Request, expert: Optional[str] = None) -> List[RuleModel
     return [RuleModel(**rule) for rule in rules]
 
 
-@router.delete("/api/rules/{rule_id}")
+@router.delete("/api/rules/{rule_id}", response_model=ItemStatusResponse)
 def delete_one_rule(rule_id: int, request: Request) -> Dict[str, Any]:
     uid = accounts.current_user_id(request)
     if delete_rule(rule_id, user_id=uid) == 0:
@@ -87,7 +93,7 @@ def delete_one_rule(rule_id: int, request: Request) -> Dict[str, Any]:
     return {"status": "deleted", "id": rule_id}
 
 
-@router.delete("/api/rules")
+@router.delete("/api/rules", response_model=ClearedResponse)
 def clear_rules(request: Request, expert: Optional[str] = None) -> Dict[str, Any]:
     """Forget learned rules: every expert's, or just one's."""
     uid = accounts.current_user_id(request)

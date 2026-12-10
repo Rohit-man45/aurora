@@ -147,6 +147,14 @@ def request_is_https(request: Request) -> bool:
     return fwd == "https"
 
 
+def client_ip(request: Request) -> str:
+    """Resolve the caller's IP address, respecting X-Forwarded-For behind a proxy."""
+    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if fwd:
+        return fwd[:64]
+    return ((request.client.host if request.client else "") or "local")[:64]
+
+
 def set_session_cookies(response: Response, request: Request, user_id: int) -> Tuple[str, str]:
     raw_token = new_token(32)
     csrf_token = new_token(24)

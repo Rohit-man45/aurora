@@ -12,6 +12,7 @@ import os
 import threading
 from typing import Any, Dict, List, Optional
 
+from aurora.security import session_scope_key
 from aurora.skills.authoring import keep, new_file_path
 
 # The last image each session touched. Bounded and in memory: it is context
@@ -22,21 +23,25 @@ _lock = threading.Lock()
 MAX_SESSIONS = 24
 
 
-def remember_image(session_id: str, raw: bytes) -> None:
-    if not session_id or not raw:
+def remember_image(session_id: str, raw: bytes, user_id: Optional[int] = None) -> None:
+    key = session_scope_key(session_id, user_id)
+    if not key or not raw:
         return
     with _lock:
-        if session_id in _recent:
-            _order.remove(session_id)
-        _recent[session_id] = raw
-        _order.append(session_id)
+        if key in _recent:
+            _order.remove(key)
+        _recent[key] = raw
+        _order.append(key)
         while len(_order) > MAX_SESSIONS:
             _recent.pop(_order.pop(0), None)
 
 
-def last_image(session_id: str) -> Optional[bytes]:
+def last_image(session_id: str, user_id: Optional[int] = None) -> Optional[bytes]:
+    key = session_scope_key(session_id, user_id)
+    if not key:
+        return None
     with _lock:
-        return _recent.get(session_id)
+        return _recent.get(key)
 
 
 def _open(raw: bytes):
@@ -45,13 +50,13 @@ def _open(raw: bytes):
     return img.convert("RGB") if img.mode not in ("RGB", "RGBA") else img
 
 
-def _save(img, kind: str = "png", name: str = "image") -> Dict[str, Any]:
+def _save(img, kind: str = "png", name: str = "image", user_id: Optional[int] = None) -> Dict[str, Any]:
     path = new_file_path(name, kind)
     if kind == "jpg":
         img.convert("RGB").save(path, "JPEG", quality=92)
     else:
         img.save(path, kind.upper())
-    return keep(path, os.path.basename(path).split("-", 1)[-1], kind)
+    return keep(path, os.path.basename(path).split("-", 1)[-1], kind, user_id=user_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -130,7 +135,7 @@ def _band(draw, img, text: str, where: str) -> None:
         y += line_h
 
 
-def make_meme(raw: bytes, top: str = "", bottom: str = "") -> Dict[str, Any]:
+def make_meme(raw: bytes, top: str = "", bottom: str = "", user_id: Optional[int] = None) -> Dict[str, Any]:
     from PIL import ImageDraw
 
     img = _open(raw).convert("RGB")
@@ -141,7 +146,7 @@ def make_meme(raw: bytes, top: str = "", bottom: str = "") -> Dict[str, Any]:
     draw = ImageDraw.Draw(img)
     _band(draw, img, top, "top")
     _band(draw, img, bottom, "bottom")
-    out = _save(img, "jpg", "meme")
+    out = _save(img, "jpg", "meme", user_id=user_id)
     out["top"], out["bottom"] = top, bottom
     return out
 
@@ -151,7 +156,8 @@ def make_meme(raw: bytes, top: str = "", bottom: str = "") -> Dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 def make_gif(frames: List[bytes], *, ms_per_frame: int = 250,
-             loop: bool = True, width: int = 480) -> Dict[str, Any]:
+             loop: bool = True, width: int = 480,
+             user_id: Optional[int] = None) -> Dict[str, Any]:
     """An animated GIF from frames the person already has."""
     if len(frames) < 2:
         return {"error": "A GIF needs at least two frames."}
@@ -167,13 +173,13 @@ def make_gif(frames: List[bytes], *, ms_per_frame: int = 250,
     images[0].save(path, "GIF", save_all=True, append_images=images[1:],
                    duration=max(40, ms_per_frame), loop=0 if loop else 1,
                    optimize=True)
-    out = keep(path, "animation.gif", "gif")
+    out = keep(path, "animation.gif", "gif", user_id=user_id)
     out["frames"] = len(images)
     return out
 
 
 def reshape(raw: bytes, *, preset: str = "square", width: int = 0,
-            height: int = 0) -> Dict[str, Any]:
+            height: int = 0, user_id: Optional[int] = None) -> Dict[str, Any]:
     """Crop or resize to something with a name: a square avatar, a story, a
     wallpaper. People ask for the use, not the pixels."""
     presets = {"square": (1, 1), "avatar": (1, 1), "profile picture": (1, 1),
@@ -200,6 +206,6 @@ def reshape(raw: bytes, *, preset: str = "square", width: int = 0,
             top = (h - new_h) // 2
             img = img.crop((0, top, w, top + new_h))
         label = preset
-    out = _save(img, "jpg", label.replace(" ", "-"))
+    out = _save(img, "jpg", label.replace(" ", "-"), user_id=user_id)
     out["size"] = list(img.size)
     return out

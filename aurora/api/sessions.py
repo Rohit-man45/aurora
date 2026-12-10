@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from aurora import accounts, db
 from aurora.learning import fetch_rules
-from aurora.schemas import SummaryRequest
+from aurora.schemas import ClearedResponse, SessionDeletedResponse, SummaryRequest
 from aurora.skills.handover import handover_note
 
 router = APIRouter(tags=["sessions"])
@@ -33,7 +33,7 @@ def get_session(session_id: str, request: Request) -> Dict[str, Any]:
             "rules": fetch_rules(user_id=uid)}
 
 
-@router.delete("/api/sessions/{session_id}")
+@router.delete("/api/sessions/{session_id}", response_model=SessionDeletedResponse)
 def delete_session(session_id: str, request: Request) -> Dict[str, Any]:
     uid = accounts.current_user_id(request)
     if db.sessions.delete(session_id, user_id=uid) == 0:
@@ -41,7 +41,7 @@ def delete_session(session_id: str, request: Request) -> Dict[str, Any]:
     return {"status": "deleted", "session_id": session_id}
 
 
-@router.delete("/api/sessions")
+@router.delete("/api/sessions", response_model=ClearedResponse)
 def clear_sessions(request: Request) -> Dict[str, Any]:
     uid = accounts.current_user_id(request)
     return {"status": "cleared", "removed": db.sessions.delete_all(user_id=uid)}

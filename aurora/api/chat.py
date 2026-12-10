@@ -60,9 +60,9 @@ def chat_upload(form: Annotated[ChatUpload, Form(media_type="multipart/form-data
 
     # Kept, so a later "drop page 3" or "make a meme of it" has something to act on.
     if name.lower().endswith(".pdf"):
-        remember_pdf(turn.session_id, raw)
+        remember_pdf(turn.session_id, raw, user_id=turn.user_id)
     elif document.get("kind") == "image":
-        remember_image(turn.session_id, raw)
+        remember_image(turn.session_id, raw, user_id=turn.user_id)
     return agent.respond(turn)
 
 

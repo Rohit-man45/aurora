@@ -23,7 +23,7 @@ router = APIRouter(tags=["auth"])
 
 
 def _client_key(request: Request) -> str:
-    return (request.client.host if request.client else "") or "local"
+    return accounts.client_ip(request)
 
 
 def _auth_payload(user: Dict[str, Any], csrf_token: str) -> Dict[str, Any]:

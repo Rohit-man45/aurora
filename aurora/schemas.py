@@ -173,3 +173,46 @@ class RuleModel(BaseModel):
     source: Optional[str] = None
     last_used: Optional[str] = None
     created_at: Optional[str] = None
+
+
+# ── fixed-shape response models ───────────────────────────────────────────
+
+class OkResponse(BaseModel):
+    ok: bool
+
+
+class ItemStatusResponse(BaseModel):
+    status: str
+    id: int
+
+
+class ClearedResponse(BaseModel):
+    status: str
+    removed: int
+
+
+class RemindersClearedResponse(BaseModel):
+    status: str
+    closed: int
+
+
+class SessionDeletedResponse(BaseModel):
+    status: str
+    session_id: str
+
+
+class RememberImageResponse(BaseModel):
+    ok: bool
+    bytes: int
+
+
+class FileEntry(BaseModel):
+    id: str
+    name: str
+    kind: str
+    bytes: int
+    url: str
+
+
+class FilesListResponse(BaseModel):
+    files: List[FileEntry]

@@ -6,10 +6,11 @@ from __future__ import annotations
 from collections import OrderedDict
 import io
 import threading
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException, UploadFile
 
 from aurora.config import MAX_DOC_CHARS, MAX_UPLOAD_BYTES
+from aurora.security import session_scope_key
 
 
 INLINE_IMAGE_TYPES = {
@@ -30,10 +31,15 @@ _session_docs: "OrderedDict[str, List[Dict[str, Any]]]" = OrderedDict()
 _session_docs_lock = threading.Lock()
 
 
-def remember_session_doc(session_id: str, name: str, doc: Dict[str, Any]) -> None:
+def remember_session_doc(
+    session_id: str,
+    name: str,
+    doc: Dict[str, Any],
+    user_id: Optional[int] = None,
+) -> None:
     """Keep extracted text chunks of uploaded chat documents in this session so
     follow-up questions ("are you sure?", "what about section X?") stay grounded."""
-    sid = (session_id or "").strip()
+    sid = session_scope_key(session_id, user_id)
     text = ((doc or {}).get("text") or "").strip()
     if not sid or not text:
         return
@@ -65,9 +71,10 @@ def search_session_docs(
     top_k: int = 4,
     *,
     allow_overview: bool = False,
+    user_id: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Retrieve relevant (or leading overview) chunks from files uploaded earlier in this chat."""
-    sid = (session_id or "").strip()
+    sid = session_scope_key(session_id, user_id)
     if not sid:
         return []
     with _session_docs_lock:

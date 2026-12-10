@@ -35,6 +35,16 @@ _RATE_LOCK = threading.Lock()
 _ATTEMPTS: Dict[str, Deque[float]] = {}
 _MAX_ATTEMPTS = 12
 _WINDOW_SECS = 300.0
+_MAX_TRACKED_KEYS = 4096
+
+
+def session_scope_key(session_id: str, user_id: Optional[int] = None) -> str:
+    """Namespace an in-memory session key by authenticated owner."""
+    sid = (session_id or "").strip()
+    if not sid:
+        return ""
+    prefix = f"u:{int(user_id)}" if user_id is not None else "anon"
+    return f"{prefix}:{sid}"
 
 
 def hash_password(password: str) -> str:
@@ -136,6 +146,17 @@ def decrypt_secret(ciphertext: str) -> str:
         return ""
 
 
+def _prune_attempts_locked(now: float) -> None:
+    stale = []
+    for k, bucket in _ATTEMPTS.items():
+        while bucket and now - bucket[0] > _WINDOW_SECS:
+            bucket.popleft()
+        if not bucket:
+            stale.append(k)
+    for k in stale:
+        _ATTEMPTS.pop(k, None)
+
+
 def check_rate_limit(key: str) -> bool:
     """True when the caller is still under the auth rate limit."""
     now = time.monotonic()
@@ -145,13 +166,23 @@ def check_rate_limit(key: str) -> bool:
             return True
         while bucket and now - bucket[0] > _WINDOW_SECS:
             bucket.popleft()
+        if not bucket:
+            _ATTEMPTS.pop(key, None)
+            return True
         return len(bucket) < _MAX_ATTEMPTS
 
 
 def record_auth_failure(key: str) -> None:
     now = time.monotonic()
     with _RATE_LOCK:
+        if key not in _ATTEMPTS and len(_ATTEMPTS) >= _MAX_TRACKED_KEYS:
+            _prune_attempts_locked(now)
+            while len(_ATTEMPTS) >= _MAX_TRACKED_KEYS:
+                oldest = next(iter(_ATTEMPTS))
+                _ATTEMPTS.pop(oldest, None)
         bucket = _ATTEMPTS.setdefault(key, deque())
+        while bucket and now - bucket[0] > _WINDOW_SECS:
+            bucket.popleft()
         bucket.append(now)
 
 
