@@ -609,3 +609,93 @@ def test_new_user_phone_and_email_signup_open_when_no_allowlist_set(client, monk
     ver_e = client.post("/api/auth/verify-code", json={"identifier": "new.person@gmail.com", "code": "445678"})
     assert ver_e.status_code == 200
     assert ver_e.json()["user"]["email"] == "new.person@gmail.com"
+
+
+def test_made_files_session_media_and_standing_isolation(client, monkeypatch):
+    import base64
+    import io
+    from PIL import Image
+    from aurora.skills import authoring, documents, imaging
+
+    monkeypatch.setenv("AURORA_AUTHORIZED_EMAILS", "*@aurora.local")
+
+    buf = io.BytesIO()
+    Image.new("RGB", (80, 80), (20, 90, 180)).save(buf, "JPEG")
+    img_b64 = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+    email_a = _unique_email("file-a")
+    reg_a = client.post("/api/auth/register", json={"email": email_a, "password": "StrongPassword99!", "name": "Alice"})
+    assert reg_a.status_code == 200
+    uid_a = reg_a.json()["user"]["id"]
+    csrf_a = _csrf(client, reg_a.json())
+
+    gif_a = client.post("/api/media/gif", json={"frames": [img_b64, img_b64], "ms": 120}, headers=csrf_a)
+    assert gif_a.status_code == 200
+    file_a = gif_a.json()
+    assert client.get(file_a["url"]).status_code == 200
+    assert any(f["id"] == file_a["id"] for f in client.get("/api/files").json()["files"])
+
+    # Remember image + PDF + session doc under Alice with shared session id "shared-s".
+    rem_a = client.post("/api/media/remember", json={"session_id": "shared-s", "image_base64": img_b64}, headers=csrf_a)
+    assert rem_a.status_code == 200
+    authoring.remember_pdf("shared-s", b"%PDF-alice", user_id=uid_a)
+    documents.remember_session_doc("shared-s", "alice.txt", {"kind": "text", "text": "Alice private lab value 42."}, user_id=uid_a)
+
+    # Create a standing advice item for Alice.
+    advice_id = db.standing.add(
+        "shared-s", "health", "dose", "Take 200mg daily.",
+        ["normal kidney"], ["eGFR < 30"], None, user_id=uid_a,
+    )
+
+    assert client.post("/api/auth/logout", headers=csrf_a).status_code == 200
+    client.cookies.clear()
+
+    # Register Bob and verify complete isolation from Alice's files, session caches, and advice.
+    email_b = _unique_email("file-b")
+    reg_b = client.post("/api/auth/register", json={"email": email_b, "password": "StrongPassword99!", "name": "Bob"})
+    assert reg_b.status_code == 200
+    uid_b = reg_b.json()["user"]["id"]
+    csrf_b = _csrf(client, reg_b.json())
+
+    assert client.get("/api/files").json()["files"] == []
+    assert client.get(file_a["url"]).status_code == 404
+    assert imaging.last_image("shared-s", user_id=uid_b) is None
+    assert authoring.last_pdf("shared-s", user_id=uid_b) is None
+    assert documents.search_session_docs("shared-s", "lab value", allow_overview=True, user_id=uid_b) == []
+    assert client.post(f"/api/standing/{advice_id}/close", headers=csrf_b).status_code == 404
+
+    # Alice still owns and can close her own advice and access her own file.
+    assert client.post("/api/auth/logout", headers=csrf_b).status_code == 200
+    client.cookies.clear()
+    login_a = client.post("/api/auth/login", json={"email": email_a, "password": "StrongPassword99!"})
+    assert login_a.status_code == 200
+    csrf_a2 = _csrf(client, login_a.json())
+    assert client.get(file_a["url"]).status_code == 200
+    assert client.post(f"/api/standing/{advice_id}/close", headers=csrf_a2).status_code == 200
+    assert client.post("/api/standing/999999/close", headers=csrf_a2).status_code == 404
+
+
+def test_access_login_rate_limit_proxy_ip_and_bucket_pruning(client, monkeypatch):
+    from aurora import access, config
+
+    monkeypatch.setattr(config, "ACCESS_KEY", "secret-gate-key")
+    monkeypatch.setattr(access.config, "ACCESS_KEY", "secret-gate-key")
+
+    hdrs = {"X-Forwarded-For": "203.0.113.77, 10.0.0.1"}
+    for _ in range(12):
+        r = client.post("/api/login", json={"key": "wrong-key"}, headers=hdrs)
+        assert r.status_code == 401
+    blocked = client.post("/api/login", json={"key": "secret-gate-key"}, headers=hdrs)
+    assert blocked.status_code == 429
+
+    # A different forwarded client IP is unaffected, and a valid login clears its own bucket.
+    ok = client.post("/api/login", json={"key": "secret-gate-key"}, headers={"X-Forwarded-For": "198.51.100.12"})
+    assert ok.status_code == 200 and ok.json() == {"ok": True}
+
+    # Verify stale rate-limit keys are pruned when capacity is reached.
+    security.clear_auth_failures("access:203.0.113.77")
+    with security._RATE_LOCK:
+        security._ATTEMPTS.clear()
+        security._ATTEMPTS["stale-key"] = security.deque([0.0])
+    assert security.check_rate_limit("stale-key") is True
+    assert "stale-key" not in security._ATTEMPTS

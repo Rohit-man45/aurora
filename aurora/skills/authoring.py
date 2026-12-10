@@ -17,6 +17,8 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+from aurora.security import session_scope_key
+
 # Where generated files live until they are downloaded. A temp directory, not
 # the project: these are artefacts of a conversation, not source.
 STORE = os.path.join(tempfile.gettempdir(), "aurora-made")
@@ -52,32 +54,39 @@ def _sweep() -> None:
                     pass
 
 
-def keep(path: str, name: str, kind: str) -> Dict[str, Any]:
+def keep(path: str, name: str, kind: str, user_id: Optional[int] = None) -> Dict[str, Any]:
     """Register a made file and return what the page needs to fetch it."""
     _sweep()
     fid = uuid.uuid4().hex[:16]
     meta = {"id": fid, "path": path, "name": name, "kind": kind,
-            "bytes": os.path.getsize(path), "made_at": time.time()}
+            "bytes": os.path.getsize(path), "made_at": time.time(),
+            "user_id": int(user_id) if user_id is not None else None}
     with _lock:
         _index[fid] = meta
     return {"id": fid, "name": name, "kind": kind, "bytes": meta["bytes"],
             "url": f"/api/files/{fid}"}
 
 
-def fetch(file_id: str) -> Optional[Dict[str, Any]]:
+def fetch(file_id: str, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
     with _lock:
         meta = _index.get(file_id)
     if not meta or not os.path.exists(meta["path"]):
         return None
+    owner = meta.get("user_id")
+    wanted = int(user_id) if user_id is not None else None
+    if owner != wanted:
+        return None
     return meta
 
 
-def made_files() -> List[Dict[str, Any]]:
+def made_files(user_id: Optional[int] = None) -> List[Dict[str, Any]]:
     _sweep()
+    wanted = int(user_id) if user_id is not None else None
     with _lock:
         return [{"id": m["id"], "name": m["name"], "kind": m["kind"],
                  "bytes": m["bytes"], "url": f"/api/files/{m['id']}"}
-                for m in sorted(_index.values(), key=lambda x: -x["made_at"])]
+                for m in sorted(_index.values(), key=lambda x: -x["made_at"])
+                if m.get("user_id") == wanted]
 
 
 # --------------------------------------------------------------------------- #
@@ -302,7 +311,8 @@ def safe_filename(title: str, ext: str) -> str:
     return f"{slug or 'document'}.{ext}"
 
 
-def make_document(title: str, markdown: str, fmt: str = "pdf") -> Dict[str, Any]:
+def make_document(title: str, markdown: str, fmt: str = "pdf",
+                  user_id: Optional[int] = None) -> Dict[str, Any]:
     """Write `markdown` out as a file and register it for download."""
     fmt = (fmt or "pdf").lower().lstrip(".")
     if fmt not in FORMATS:
@@ -313,7 +323,7 @@ def make_document(title: str, markdown: str, fmt: str = "pdf") -> Dict[str, Any]
         path = to_docx(title, markdown)
     else:
         path = to_text(title, markdown, fmt)
-    return keep(path, os.path.basename(path).split("-", 1)[-1], fmt)
+    return keep(path, os.path.basename(path).split("-", 1)[-1], fmt, user_id=user_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -328,25 +338,29 @@ _pdf_order: List[str] = []
 MAX_PDF_SESSIONS = 12
 
 
-def remember_pdf(session_id: str, raw: bytes) -> None:
-    if not session_id or not raw:
+def remember_pdf(session_id: str, raw: bytes, user_id: Optional[int] = None) -> None:
+    key = session_scope_key(session_id, user_id)
+    if not key or not raw:
         return
     with _lock:
-        if session_id in _pdfs:
-            _pdf_order.remove(session_id)
-        _pdfs[session_id] = raw
-        _pdf_order.append(session_id)
+        if key in _pdfs:
+            _pdf_order.remove(key)
+        _pdfs[key] = raw
+        _pdf_order.append(key)
         while len(_pdf_order) > MAX_PDF_SESSIONS:
             _pdfs.pop(_pdf_order.pop(0), None)
 
 
-def last_pdf(session_id: str) -> Optional[bytes]:
+def last_pdf(session_id: str, user_id: Optional[int] = None) -> Optional[bytes]:
+    key = session_scope_key(session_id, user_id)
+    if not key:
+        return None
     with _lock:
-        return _pdfs.get(session_id)
+        return _pdfs.get(key)
 
 
 def edit_pdf(source: bytes, *, operation: str, pages: str = "",
-             name: str = "document.pdf") -> Dict[str, Any]:
+             name: str = "document.pdf", user_id: Optional[int] = None) -> Dict[str, Any]:
     """Page-level operations on an uploaded PDF: keep, drop, rotate, split."""
     from pypdf import PdfReader, PdfWriter
 
@@ -378,7 +392,7 @@ def edit_pdf(source: bytes, *, operation: str, pages: str = "",
     out = new_file_path(name, "pdf")
     with open(out, "wb") as fh:
         writer.write(fh)
-    made = keep(out, os.path.basename(out).split("-", 1)[-1], "pdf")
+    made = keep(out, os.path.basename(out).split("-", 1)[-1], "pdf", user_id=user_id)
     made["pages"] = len(writer.pages)
     made["from_pages"] = total
     return made

@@ -229,8 +229,11 @@ def _make_doc(title: str, markdown: str, format: str = "pdf", *,
                         "`markdown`: '## Heading' lines, real paragraphs and bullets "
                         "— several hundred characters of actual content, composed by "
                         "you. Do not describe what the document would say; write it."}
+    uid = _TOOL_USER_ID.get()
     try:
-        made = _make_document(title or "Document", markdown, format)
+        made = (_make_document(title or "Document", markdown, format, user_id=uid)
+                if uid is not None
+                else _make_document(title or "Document", markdown, format))
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
     # What is actually in it, so the reply describes the file that exists
@@ -253,12 +256,15 @@ def _make_doc(title: str, markdown: str, format: str = "pdf", *,
 def _edit_document(operation: str, pages: str = "", *,
                    expert: str, session_id: str) -> Dict[str, Any]:
     """Page operations on the PDF this session last uploaded."""
-    raw = last_pdf(session_id)
+    uid = _TOOL_USER_ID.get()
+    raw = last_pdf(session_id, user_id=uid) if uid is not None else last_pdf(session_id)
     if not raw:
         return {"ok": False, "note": "No PDF has been uploaded in this conversation. "
                                      "Ask them to attach one."}
     try:
-        made = _edit_pdf(raw, operation=operation, pages=pages)
+        made = (_edit_pdf(raw, operation=operation, pages=pages, user_id=uid)
+                if uid is not None
+                else _edit_pdf(raw, operation=operation, pages=pages))
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
     if made.get("error"):
@@ -270,14 +276,17 @@ def _edit_document(operation: str, pages: str = "", *,
 
 def _meme(top: str = "", bottom: str = "", *,
           expert: str, session_id: str) -> Dict[str, Any]:
-    raw = last_image(session_id)
+    uid = _TOOL_USER_ID.get()
+    raw = last_image(session_id, user_id=uid) if uid is not None else last_image(session_id)
     if not raw:
         return {"ok": False, "note": "There is no picture in this conversation yet. "
                                      "Ask them to take one with the camera or upload one."}
     if not (top or bottom):
         return {"ok": False, "note": "A meme needs a caption — pass top, bottom or both."}
     try:
-        made = _make_meme(raw, top=top, bottom=bottom)
+        made = (_make_meme(raw, top=top, bottom=bottom, user_id=uid)
+                if uid is not None
+                else _make_meme(raw, top=top, bottom=bottom))
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
     return {"ok": True, "name": made["name"], "_file": made, "_image": made,
@@ -286,11 +295,14 @@ def _meme(top: str = "", bottom: str = "", *,
 
 def _reshape_image(shape: str = "square", *,
                    expert: str, session_id: str) -> Dict[str, Any]:
-    raw = last_image(session_id)
+    uid = _TOOL_USER_ID.get()
+    raw = last_image(session_id, user_id=uid) if uid is not None else last_image(session_id)
     if not raw:
         return {"ok": False, "note": "No picture in this conversation yet."}
     try:
-        made = _reshape(raw, preset=shape)
+        made = (_reshape(raw, preset=shape, user_id=uid)
+                if uid is not None
+                else _reshape(raw, preset=shape))
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
     if made.get("error"):

@@ -44,15 +44,14 @@ def everything(limit: int = 60, user_id: Optional[int] = None) -> List[Dict[str,
                 "ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, id DESC LIMIT ?", (*op, limit))
 
 
-def close(item_id: int, status: str, because: str = "", instead: str = "", user_id: Optional[int] = None) -> None:
+def close(item_id: int, status: str, because: str = "", instead: str = "", user_id: Optional[int] = None) -> int:
     if user_id is None:
-        run("UPDATE standing_advice SET status = ?, because = ?, instead = ?, "
-            "closed_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (status, because[:400], instead[:600], item_id))
-    else:
-        run("UPDATE standing_advice SET status = ?, because = ?, instead = ?, "
-            "closed_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
-            (status, because[:400], instead[:600], item_id, int(user_id)))
+        return run("UPDATE standing_advice SET status = ?, because = ?, instead = ?, "
+                   "closed_at = CURRENT_TIMESTAMP WHERE id = ?",
+                   (status, because[:400], instead[:600], item_id)).rowcount
+    return run("UPDATE standing_advice SET status = ?, because = ?, instead = ?, "
+               "closed_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
+               (status, because[:400], instead[:600], item_id, int(user_id))).rowcount
 
 
 def delete_all(user_id: Optional[int] = None) -> int:

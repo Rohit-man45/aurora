@@ -41,6 +41,7 @@ from aurora.memory import extract_memories, maybe_consolidate, recall, touch_mem
 from aurora.planner import MAX_STEPS as PLANNER_MAX_STEPS, plan_iter
 from aurora.prompt import build_system_instruction
 from aurora.router import consult_depth, expert_or_default, route_expert
+from aurora.security import session_scope_key
 from aurora.skills.documents import remember_session_doc, search_session_docs
 from aurora.skills.goals import goal_add, wants_goal
 from aurora.skills.library import library_search, ordered_sources
@@ -198,13 +199,13 @@ def perceive(body: Dict[str, Any], *, document: Optional[Dict[str, Any]] = None,
     # Kept, so "make a meme of this" has a picture to work on.
     if turn.image_b64:
         try:
-            remember_image(turn.session_id, decode_image(str(turn.image_b64)))
+            remember_image(turn.session_id, decode_image(str(turn.image_b64)), user_id=turn.user_id)
         except Exception:
             pass
     # Keep extracted document chunks per session so follow-up questions remember uploaded files.
     if turn.document and (turn.document.get("text") or "").strip():
         try:
-            remember_session_doc(turn.session_id, turn.doc_name or "document", turn.document)
+            remember_session_doc(turn.session_id, turn.doc_name or "document", turn.document, user_id=turn.user_id)
         except Exception:
             pass
     return turn
@@ -506,7 +507,12 @@ def retrieve_steps(turn: Turn, plan: Plan, trace: Trace, *, with_references: boo
         recent_rows = db.sessions.history(turn.session_id, 4, user_id=turn.user_id)
         recent_had_file = any(r.get("file_name") for r in recent_rows[-2:])
         allow_overview = recent_had_file or bool(_FILE_FOLLOWUP.search(turn.text))
-        session_hits = search_session_docs(turn.session_id, turn.text, allow_overview=allow_overview)
+        session_hits = search_session_docs(
+            turn.session_id,
+            turn.text,
+            allow_overview=allow_overview,
+            user_id=turn.user_id,
+        )
         if session_hits:
             seen_urls = {s.get("url") for s in ctx.sources}
             new_hits = [h for h in session_hits if h.get("url") not in seen_urls]
@@ -755,11 +761,12 @@ def mine_memories_async(session_id: str, expert: str, user_id: Optional[int] = N
             if len(rows) < 2:
                 return
             seen = len(rows)
+            mine_key = session_scope_key(session_id, user_id) or session_id
             with _mined_lock:
-                if seen - _mined_at.get(session_id, -99) < MINE_EVERY * 2:
+                if seen - _mined_at.get(mine_key, -99) < MINE_EVERY * 2:
                     return
-                _mined_at[session_id] = seen
-                _mined_at.move_to_end(session_id)
+                _mined_at[mine_key] = seen
+                _mined_at.move_to_end(mine_key)
                 while len(_mined_at) > _MINED_MAX:
                     _mined_at.popitem(last=False)
             extract_memories(expert, [(r["role"], r["content"] or "") for r in rows], user_id=user_id)

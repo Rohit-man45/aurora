@@ -79,6 +79,15 @@ def test_every_router_is_mounted(client):
         assert expected in paths
 
 
+def test_fixed_shape_endpoints_have_openapi_response_schemas(client):
+    spec = client.get("/openapi.json").json()
+    paths = spec["paths"]
+    assert "OkResponse" in str(paths["/api/login"]["post"]["responses"]["200"])
+    assert "FilesListResponse" in str(paths["/api/files"]["get"]["responses"]["200"])
+    assert "SessionDeletedResponse" in str(paths["/api/sessions/{session_id}"]["delete"]["responses"]["200"])
+    assert "ItemStatusResponse" in str(paths["/api/standing/{item_id}/close"]["post"]["responses"]["200"])
+
+
 def test_the_page_is_served(client):
     r = client.get("/")
     assert r.status_code == 200 and "<title>Aurora" in r.text
